@@ -17,7 +17,7 @@ docker buildx build --builder dataops-local --platform linux/amd64,linux/arm64 \
 
 For the image check, use a Buildx builder named `dataops-local` with OCI export and support for running both target architectures. A `docker-container` builder can export OCI. The Alpine runtime stage runs `apk` on each target platform.
 
-The application Kustomization renders the Deployment, ClusterIP Service, HTTP and HTTPS Ingresses, and two NetworkPolicies in `dataops`. The platform namespace and the example Secret are separate from this render.
+The application Kustomization renders the Deployment, ClusterIP Service, HTTP Ingress, and two NetworkPolicies in `dataops`. The platform namespace and the example Secret are separate from this render.
 
 ## Operator rollout checklist
 
@@ -76,7 +76,7 @@ The application Kustomization renders the Deployment, ClusterIP Service, HTTP an
    ```
 
    The element name gives the Application the `dataops` destination namespace. The shared template selects project `apps`, revision `main`, and path `k8s`. Keep `automated.enabled: false`, `prune: false`, and `selfHeal: false`. Preview the generated Application, then manually sync without pruning.
-7. Provision `dataops/dataops-tls` with a certificate for `dataops.pi` signed by a CA trusted by operator clients before syncing the HTTPS Ingress. Confirm that the single Pod is Ready on `vaio-server`, that `/healthz`, `/readyz`, and `/api/v1/catalog` return HTTP 200, and that `https://dataops.pi/#/catalog` renders through Traefik's `websecure` entrypoint. The LAN DNS wildcard for `.pi` routes the hostname to the ingress address.
+7. Confirm that the single Pod is Ready on `vaio-server`, that `/healthz`, `/readyz`, and `/api/v1/catalog` return HTTP 200, and that `http://dataops.pi/#/catalog` renders through Traefik's `web` entrypoint. The LAN DNS wildcard for `.pi` routes the hostname to the ingress address.
 
 ## Connector policy
 
