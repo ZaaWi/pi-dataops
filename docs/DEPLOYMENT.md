@@ -1,6 +1,6 @@
 # DataOps deployment
 
-The container serves the embedded portal and read-only API on port 8080. It loads the packaged contracts from `/app/contracts`. Supply the [runtime environment](../README.md#runtime-configuration) to enable scheduled collection. The Deployment imports `dataops-secrets` for credentials. Set the non-secret schedule and analytics variables in the workload environment. For persistent history, mount a writable volume and set `DATAOPS_SNAPSHOT_PATH` in that volume. The existing `/tmp` volume only lasts for the lifetime of the Pod.
+The Deployment serves the portal and read-only API on port 8081 behind Traefik. It serves the authenticated operations API on port 8080 through the `dataops-internal` Service for LabOps. Use an image built with the operations listener when applying these manifests. The container loads packaged contracts from `/app/contracts` and imports `dataops-secrets` for credentials. Supply the [runtime environment](../README.md#runtime-configuration) in the workload, including the bootstrap query timeout and history limit. Set `DATAOPS_OPS_TOKEN` in the Secret to enable authenticated operations. Mount a writable persistent volume and set distinct `DATAOPS_CONFIG_PATH` and `DATAOPS_SNAPSHOT_PATH` files there to retain settings and results across Pod replacement. The existing `/tmp` volume lasts for the lifetime of the Pod.
 
 ## Local verification
 

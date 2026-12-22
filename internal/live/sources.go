@@ -18,7 +18,7 @@ type projection struct {
 	read    readSource
 }
 
-func planSources(contracts *catalog.Catalog, cfg config.RuntimeConfig, pg *connectors.PostgresRO) ([]projection, error) {
+func planSources(contracts *catalog.Catalog, cfg config.CollectionConfig, pg *connectors.PostgresRO) ([]projection, error) {
 	httpConfig := func(endpoint config.Endpoint) connectors.HTTPSourceConfig {
 		return connectors.HTTPSourceConfig{BaseURL: endpoint.URL, BearerToken: endpoint.Token}
 	}

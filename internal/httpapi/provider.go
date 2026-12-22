@@ -13,9 +13,11 @@ import (
 
 	"dataops/internal/analytics"
 	"dataops/internal/catalog"
+	"dataops/internal/config"
 )
 
 type ConfigView struct {
+	*config.RuntimeSettings
 	PipelineInterval       string     `json:"pipeline_interval"`
 	EnabledSources         []string   `json:"enabled_sources"`
 	SnapshotPathConfigured bool       `json:"snapshot_path_configured"`
@@ -30,6 +32,8 @@ type SnapshotProvider struct {
 	datasets       []dataset
 	allowed        map[string]bool
 	config         ConfigView
+	store          *config.ConfigStore
+	enabledSources func(config.RuntimeSettings) []string
 	path           string
 	maxHistory     int
 	includeMissing bool
@@ -66,6 +70,17 @@ func OpenSnapshotProvider(contracts *catalog.Catalog, view ConfigView, path stri
 	return newProvider(contracts, initial, view, path, maxHistory, false)
 }
 
+// OpenRuntimeSnapshotProvider serves config and history limits from the live store.
+func OpenRuntimeSnapshotProvider(contracts *catalog.Catalog, bootstrap config.BootstrapSettings, store *config.ConfigStore) (*SnapshotProvider, error) {
+	view := ConfigView{EnabledSources: bootstrap.EnabledSources(store.Current())}
+	p, err := OpenSnapshotProvider(contracts, view, bootstrap.SnapshotPath, 0)
+	if err != nil {
+		return nil, err
+	}
+	p.store, p.enabledSources = store, bootstrap.EnabledSources
+	return p, nil
+}
+
 // New serves an optional snapshot supplied by an existing caller.
 func New(contracts *catalog.Catalog, snapshot *Snapshot) (http.Handler, error) {
 	provider, err := newProvider(contracts, snapshot, ConfigView{}, "", 0, true)
@@ -99,8 +114,12 @@ func (p *SnapshotProvider) prepare(input *Snapshot) *servingSnapshot {
 	}
 	snapshot := admitSnapshot(input, p.allowed)
 	snapshot.Quality = latestQuality(p.contracts, p.allowed, input.Quality, p.includeMissing)
-	if p.maxHistory > 0 && len(snapshot.Runs) > p.maxHistory {
-		snapshot.Runs = slices.Clone(snapshot.Runs[:p.maxHistory])
+	limit := p.maxHistory
+	if p.store != nil {
+		limit = p.store.Current().MaxHistoryRuns
+	}
+	if limit > 0 && len(snapshot.Runs) > limit {
+		snapshot.Runs = slices.Clone(snapshot.Runs[:limit])
 	}
 	var lastRun *time.Time
 	for _, run := range snapshot.Runs {
@@ -181,13 +200,26 @@ func (p *SnapshotProvider) Handler() (http.Handler, error) {
 	return withPortal(handler{
 		config: func() ConfigView {
 			view := p.config
+			if p.store != nil {
+				active := p.store.Current()
+				view.RuntimeSettings = &active
+				view.EnabledSources = p.enabledSources(active)
+				if active.Interval() > 0 {
+					view.PipelineInterval = active.Interval().String()
+				}
+			}
 			view.LastRunAt = p.read().lastRun
 			return view
 		},
 		routes: map[string]func(page) any{
-			"/api/v1/catalog":                list(p.datasets, "available"),
-			"/api/v1/quality":                snapshotRoute(p, func(s *servingSnapshot) []QualitySuite { return s.snapshot.Quality }),
-			"/api/v1/pipelines/runs":         snapshotRoute(p, func(s *servingSnapshot) []servedRun { return s.runs }),
+			"/api/v1/catalog": list(p.datasets, "available"),
+			"/api/v1/quality": snapshotRoute(p, func(s *servingSnapshot) []QualitySuite { return s.snapshot.Quality }),
+			"/api/v1/pipelines/runs": snapshotRoute(p, func(s *servingSnapshot) []servedRun {
+				if p.store != nil {
+					return s.runs[:min(len(s.runs), p.store.Current().MaxHistoryRuns)]
+				}
+				return s.runs
+			}),
 			"/api/v1/analytics/correlations": snapshotRoute(p, func(s *servingSnapshot) []analytics.Correlation { return s.snapshot.Correlations }),
 			"/api/v1/analytics/anomalies":    snapshotRoute(p, func(s *servingSnapshot) []analytics.Anomaly { return s.snapshot.Anomalies }),
 			"/api/v1/analytics/forecasts":    snapshotRoute(p, func(s *servingSnapshot) []analytics.Forecast { return s.snapshot.Forecasts }),

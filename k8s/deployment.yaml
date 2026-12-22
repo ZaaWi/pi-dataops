@@ -26,11 +26,14 @@ spec:
       containers:
         - name: dataops
           image: ghcr.io/zaawi/pi-dataops@sha256:a828f236506520eeba51f066196a95b85d7ee0531b0215f9143a155e42dc4bce
+          args: ["serve", "-listen", ":8081", "-internal-listen", ":8080"]
           envFrom:
             - secretRef:
                 name: dataops-secrets
           ports:
             - name: http
+              containerPort: 8081
+            - name: ops-http
               containerPort: 8080
           securityContext:
             readOnlyRootFilesystem: true

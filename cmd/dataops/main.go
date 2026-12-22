@@ -10,12 +10,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 
 	"dataops/internal/catalog"
 	"dataops/internal/config"
 	"dataops/internal/httpapi"
 	"dataops/internal/live"
+	"dataops/internal/pipelines"
 )
 
 func main() {
@@ -26,6 +28,7 @@ func run(args []string) int {
 	flags := flag.NewFlagSet("dataops", flag.ContinueOnError)
 	root := flags.String("contracts", "contracts", "directory containing dataset and quality contracts")
 	address := flags.String("listen", "", "HTTP listen address for serve")
+	internalAddress := flags.String("internal-listen", "", "operations HTTP listen address for serve")
 	snapshotPath := flags.String("snapshot", "", "local JSON results snapshot for serve")
 	flags.Usage = func() {
 		fmt.Fprintln(flags.Output(), "Usage: dataops [validate | serve] [options]")
@@ -45,7 +48,7 @@ func run(args []string) int {
 			return flagExit(err)
 		}
 	}
-	if flags.NArg() != 0 || (command == "validate" && (*address != "" || *snapshotPath != "")) {
+	if flags.NArg() != 0 || (command == "validate" && (*address != "" || *snapshotPath != "" || *internalAddress != "")) {
 		flags.Usage()
 		return 2
 	}
@@ -59,7 +62,7 @@ func run(args []string) int {
 			fmt.Printf("Validated %d dataset contracts and %d quality suites\n", len(loaded.Datasets), len(loaded.Quality))
 			return 0
 		}
-		err = serve(*address, *snapshotPath, loaded)
+		err = serve(*address, *internalAddress, *snapshotPath, loaded)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -75,46 +78,58 @@ func flagExit(err error) int {
 	return 2
 }
 
-func serve(address, snapshotPath string, contracts *catalog.Catalog) error {
-	cfg, err := config.Load()
+func serve(address, internalAddress, snapshotPath string, contracts *catalog.Catalog) error {
+	bootstrap, err := config.LoadBootstrap()
 	if err != nil {
 		return err
 	}
 	if snapshotPath != "" {
-		cfg.SnapshotPath = snapshotPath
+		bootstrap.SnapshotPath = snapshotPath
 	}
+	store, err := config.OpenStore(bootstrap)
+	if err != nil {
+		return err
+	}
+	provider, err := httpapi.OpenRuntimeSnapshotProvider(contracts, bootstrap, store)
+	if err != nil {
+		return err
+	}
+	publicHandler, err := provider.Handler()
+	if err != nil {
+		return err
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	pipeline, err := live.New(ctx, cfg, contracts)
+	scheduler := pipelines.NewScheduler(ctx)
+	cycle, closeCycle, err := live.NewCollectionCycle(ctx, bootstrap, store.Current(), contracts, provider)
 	if err != nil {
 		return err
 	}
-	defer pipeline.Close()
-	view := httpapi.ConfigView{EnabledSources: cfg.EnabledSources()}
-	if cfg.PipelineInterval != 0 {
-		view.PipelineInterval = cfg.PipelineInterval.String()
+	defer closeCycle()
+
+	type endpoint struct {
+		address string
+		handler http.Handler
 	}
-	provider, err := httpapi.OpenSnapshotProvider(contracts, view, cfg.SnapshotPath, cfg.MaxHistoryRuns)
-	if err != nil {
-		return err
+	endpoints := []endpoint{{address, publicHandler}}
+	if internalAddress != "" {
+		endpoints = append(endpoints, endpoint{internalAddress, httpapi.InternalHandler(store, bootstrap.OpsToken, scheduler.Trigger)})
 	}
-	handler, err := provider.Handler()
-	if err != nil {
-		return err
+	listeners := make([]net.Listener, 0, len(endpoints))
+	for _, endpoint := range endpoints {
+		listener, err := net.Listen("tcp", endpoint.address)
+		if err != nil {
+			return err
+		}
+		defer listener.Close()
+		listeners = append(listeners, listener)
 	}
-	listener, err := net.Listen("tcp", address)
-	if err != nil {
-		return err
-	}
-	server := &http.Server{
-		Handler: handler, BaseContext: func(net.Listener) context.Context { return ctx },
-		ReadHeaderTimeout: cfg.HTTPTimeout, ReadTimeout: cfg.HTTPTimeout,
-		WriteTimeout: cfg.HTTPTimeout, IdleTimeout: cfg.HTTPTimeout, MaxHeaderBytes: 16 << 10,
-	}
+
 	scheduled := make(chan struct{})
 	go func() {
 		defer close(scheduled)
-		if err := pipeline.Schedule(ctx, provider); err != nil && !errors.Is(err, context.Canceled) {
+		if err := scheduler.Run(store, cycle); err != nil && !errors.Is(err, context.Canceled) {
 			log.Print(err)
 		}
 	}()
@@ -123,29 +138,47 @@ func serve(address, snapshotPath string, contracts *catalog.Catalog) error {
 		<-scheduled
 	}()
 
-	done := make(chan error, 1)
-	go func() { done <- server.Serve(listener) }()
-	select {
-	case err := <-done:
-		_ = server.Close()
-		return err
-	case <-ctx.Done():
-		var err error
-		if cfg.HTTPTimeout > 0 {
-			shutdown, cancel := context.WithTimeout(context.Background(), cfg.HTTPTimeout)
-			defer cancel()
-			err = server.Shutdown(shutdown)
-		} else {
-			err = server.Close()
+	done := make(chan error, len(endpoints))
+	var servers []*http.Server
+	for i, endpoint := range endpoints {
+		server := &http.Server{
+			Handler: endpoint.handler, BaseContext: func(net.Listener) context.Context { return ctx },
+			ReadHeaderTimeout: bootstrap.HTTPTimeout, ReadTimeout: bootstrap.HTTPTimeout,
+			WriteTimeout: bootstrap.HTTPTimeout, IdleTimeout: bootstrap.HTTPTimeout, MaxHeaderBytes: 16 << 10,
 		}
-		if err != nil {
-			_ = server.Close()
-			return err
-		}
-		err = <-done
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
-		}
-		return err
+		servers = append(servers, server)
+		go func() { done <- server.Serve(listeners[i]) }()
 	}
+
+	var serveErr error
+	select {
+	case serveErr = <-done:
+		stop()
+	case <-ctx.Done():
+	}
+	if bootstrap.HTTPTimeout == 0 {
+		for _, server := range servers {
+			serveErr = errors.Join(serveErr, server.Close())
+		}
+		return serveErr
+	}
+	shutdown, cancel := context.WithTimeout(context.Background(), bootstrap.HTTPTimeout)
+	defer cancel()
+	shutdownErrors := make(chan error, len(servers))
+	var shutdowns sync.WaitGroup
+	for _, server := range servers {
+		shutdowns.Go(func() {
+			err := server.Shutdown(shutdown)
+			if err != nil {
+				_ = server.Close()
+			}
+			shutdownErrors <- err
+		})
+	}
+	shutdowns.Wait()
+	close(shutdownErrors)
+	for err := range shutdownErrors {
+		serveErr = errors.Join(serveErr, err)
+	}
+	return serveErr
 }

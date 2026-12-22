@@ -32,19 +32,21 @@ The server loads the catalog and restores a results snapshot when the configured
 
 ### Runtime configuration
 
-Set `DATAOPS_PIPELINE_INTERVAL` to enable scheduled collection. Set `DATAOPS_RUN_ON_START=true` to collect immediately after boot. Every upstream is optional. An empty DSN or URL omits that source from the run and from new quality results.
+Set `DATAOPS_QUERY_TIMEOUT` and `DATAOPS_MAX_HISTORY_RUNS` before serving without a saved configuration. A positive `DATAOPS_PIPELINE_INTERVAL` or `DATAOPS_RUN_ON_START=true` enables scheduled collection by default. Set `DATAOPS_PIPELINE_ENABLED` to override that behavior. Every upstream is optional. A nonempty source URL enables the source by default on bootstrap. Set `DATAOPS_<SOURCE>_ENABLED=false` to keep a configured URL disabled.
 
 | Variable | Setting |
 | --- | --- |
-| `DATAOPS_PIPELINE_INTERVAL` | Time between ticks as a Go duration |
-| `DATAOPS_QUERY_TIMEOUT` | Deadline for each configured source read |
+| `DATAOPS_PIPELINE_INTERVAL` | Time between ticks as a whole-second Go duration. Use zero or 60–86400 seconds. |
+| `DATAOPS_QUERY_TIMEOUT` | Deadline for each configured source read as a whole-second Go duration from 5–120 seconds |
 | `DATAOPS_HTTP_TIMEOUT` | Optional timeout for inbound HTTP and graceful HTTP shutdown |
+| `DATAOPS_CONFIG_PATH` | Optional path in a writable directory. Successful configuration updates are saved by atomic rename. |
+| `DATAOPS_OPS_TOKEN` | Optional bearer credential for the operations listener. Unset credentials make the operations API return HTTP 503. |
 | `DATAOPS_SNAPSHOT_PATH` | Optional path in an existing writable directory. Each completed batch is written by atomic rename. `-snapshot` overrides this setting. |
-| `DATAOPS_MAX_HISTORY_RUNS` | Positive cap on retained runs |
+| `DATAOPS_MAX_HISTORY_RUNS` | Cap on retained runs from 10–500 |
 | `DATAOPS_PG_DSN_PI_MIX`, `DATAOPS_PG_DSN_HOME_KEEP`, `DATAOPS_PG_DSN_APPDB`, `DATAOPS_PG_DSN_AI_CONTROL`, `DATAOPS_PG_DSN_LITELLM` | PostgreSQL URI DSNs with explicit hosts and the `dataops_ops_ro` role |
 | `DATAOPS_PROMETHEUS_URL` | Prometheus base URL. Also set `DATAOPS_PROMETHEUS_QUERY` to an approved unlabeled scrape availability ratio and `DATAOPS_PROMETHEUS_STEP` to the range query step. |
 | `DATAOPS_IOT_API_URL`, `DATAOPS_LABOPS_URL`, `DATAOPS_DIMORA_URL`, `DATAOPS_AI_CONTROL_URL` | Base URLs for the rollup health, status summary, alert summary, and AI run summary endpoints |
-| `DATAOPS_<SOURCE>_TOKEN` | Optional bearer token for any HTTP source. Use the same prefix as its URL variable. |
+| `DATAOPS_<SOURCE>_TOKEN` | Optional bearer token for any HTTP source. Use the same prefix as its URL variable. DataOps sends the token only to that bootstrap URL. |
 
 Scheduled collection requires a query timeout, history limit, and the analytics settings below. These values are an example to set in the environment alongside the chosen source settings.
 
@@ -73,7 +75,7 @@ The lookback uses whole buckets and must fit the bounded source window. Bucket w
 | --- | --- |
 | `/`, `/#/catalog`, `/#/quality`, `/#/pipelines`, `/#/analytics` | Embedded portal and hash-routed workspaces |
 | `/healthz`, `/readyz` | Process and serving readiness |
-| `/api/v1/config` | Pipeline interval, configured source names, snapshot-path flag, and last completed run timestamp |
+| `/api/v1/config` | Active runtime settings and source URLs, configured source names, snapshot-path flag, and last completed run timestamp |
 | `/api/v1/catalog` | Public and ops datasets, source types, logical owner names, schemas, freshness SLAs, and upstream DAG edges |
 | `/api/v1/quality` | Latest observation per approved suite with per-check status and evidence |
 | `/api/v1/pipelines/runs` | Redacted execution ledger, newest run first |
@@ -84,6 +86,18 @@ List responses have `status`, `items`, and `next_offset` when another page exist
 The snapshot is an object with optional `quality`, `runs`, `correlations`, `anomalies`, and `forecasts` arrays. See the JSON tags on `httpapi.Snapshot` and its record types for the field names. A trusted publisher supplies the full dataset provenance for every item, including every dataset touched by each ledger run. The server filters restored and newly published snapshots against the catalog. The snapshot format carries identifiers, timestamps, status, and numeric evidence.
 
 The pipeline response derives a fixed `error_summary` for failed and cancelled runs from their statuses.
+
+### Operations API
+
+Start `serve` with `-internal-listen` to enable a separate operations listener. In Kubernetes, LabOps reaches it through the `dataops-internal` ClusterIP Service on port 8080 in the DataOps namespace. Send `Authorization: Bearer <DATAOPS_OPS_TOKEN>` with each request. Requests carrying an `Origin` header receive HTTP 403.
+
+| Route | Operation |
+| --- | --- |
+| `GET /api/internal/config` | Read the current runtime settings and version |
+| `PUT /api/internal/config` | Replace runtime settings using the version from GET. A stale version returns HTTP 409. |
+| `POST /api/internal/pipelines/run` | Queue a collection immediately, including when periodic scheduling is disabled. Returns HTTP 202, or HTTP 409 while another run is queued or active. |
+
+Use the GET response as the PUT body and edit the desired settings. DataOps advances `version` and assigns `updated_at` after a successful update. A saved configuration takes precedence over the mutable bootstrap environment on restart. The scheduler resets its ticker on update, and the next collection uses the current settings. `run_on_start` applies at process startup. Credentials and filesystem paths are process settings.
 
 ### Analytics
 

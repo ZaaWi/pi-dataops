@@ -11,7 +11,35 @@ spec:
       http:
         paths:
           - path: /
+            pathType: Exact
+            backend:
+              service:
+                name: dataops
+                port:
+                  name: http
+          - path: /assets
             pathType: Prefix
+            backend:
+              service:
+                name: dataops
+                port:
+                  name: http
+          - path: /api/v1
+            pathType: Prefix
+            backend:
+              service:
+                name: dataops
+                port:
+                  name: http
+          - path: /healthz
+            pathType: Exact
+            backend:
+              service:
+                name: dataops
+                port:
+                  name: http
+          - path: /readyz
+            pathType: Exact
             backend:
               service:
                 name: dataops

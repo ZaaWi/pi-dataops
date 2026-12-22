@@ -19,11 +19,24 @@ type endpoint struct {
 	client *http.Client
 }
 
-func newEndpoint(base, token string, timeout time.Duration) (endpoint, error) {
+func ValidateSourceURL(base string) error {
+	_, err := parseSourceURL(base)
+	return err
+}
+
+func parseSourceURL(base string) (*url.URL, error) {
 	parsed, err := url.Parse(base)
 	if err != nil || parsed.Hostname() == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") ||
 		parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
-		return endpoint{}, errors.New("invalid source base URL")
+		return nil, errors.New("invalid source base URL")
+	}
+	return parsed, nil
+}
+
+func newEndpoint(base, token string, timeout time.Duration) (endpoint, error) {
+	parsed, err := parseSourceURL(base)
+	if err != nil {
+		return endpoint{}, err
 	}
 	return endpoint{base: parsed, token: token, client: &http.Client{
 		Timeout:       timeout,

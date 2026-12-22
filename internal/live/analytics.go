@@ -85,7 +85,7 @@ func numeric(value any) float64 {
 	return math.NaN()
 }
 
-func computeAnalytics(ctx context.Context, cfg config.RuntimeConfig, window pipelines.Window, inputs []analytics.Input, snapshot *httpapi.Snapshot) error {
+func computeAnalytics(ctx context.Context, cfg config.CollectionConfig, window pipelines.Window, inputs []analytics.Input, snapshot *httpapi.Snapshot) error {
 	series, err := analytics.Align(window.Start, window.End.Truncate(cfg.BucketWidth), cfg.BucketWidth, inputs)
 	if err != nil {
 		return err

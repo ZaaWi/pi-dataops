@@ -11,3 +11,17 @@ spec:
       protocol: TCP
       port: 8080
       targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dataops-internal
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: dataops
+  ports:
+    - name: ops-http
+      protocol: TCP
+      port: 8080
+      targetPort: ops-http

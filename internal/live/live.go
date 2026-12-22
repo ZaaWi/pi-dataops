@@ -10,7 +10,6 @@ import (
 	"log"
 	"math"
 	"slices"
-	"sync/atomic"
 	"time"
 
 	"dataops/internal/analytics"
@@ -22,36 +21,24 @@ import (
 	"dataops/internal/quality"
 )
 
-type Pipeline struct {
-	config    config.RuntimeConfig
-	postgres  *connectors.PostgresRO
-	quality   *quality.Runner
-	plan      []projection
-	datasets  []string
-	revision  string
-	scheduled atomic.Bool
+type collection struct {
+	config   config.CollectionConfig
+	postgres *connectors.PostgresRO
+	quality  *quality.Runner
+	plan     []projection
+	datasets []string
 }
 
-func New(ctx context.Context, cfg config.RuntimeConfig, contracts *catalog.Catalog) (*Pipeline, error) {
-	p := &Pipeline{config: cfg}
-	if cfg.PipelineInterval == 0 || len(cfg.EnabledSources()) == 0 {
-		return p, nil
-	}
-	if err := cfg.ValidateSources(); err != nil {
-		return nil, err
-	}
+func newCollection(ctx context.Context, cfg config.CollectionConfig, contracts *catalog.Catalog, checks *quality.Runner) (*collection, error) {
+	p := &collection{config: cfg, quality: checks}
 	var err error
-	p.quality, err = quality.New(contracts)
-	if err != nil {
-		return nil, err
-	}
 	p.postgres, err = connectors.NewPostgresRO(ctx, cfg.PostgresDSNs, cfg.QueryTimeout)
 	if err != nil {
 		return nil, err
 	}
 	p.plan, err = planSources(contracts, cfg, p.postgres)
 	if err != nil {
-		p.Close()
+		p.postgres.Close()
 		return nil, err
 	}
 	for _, source := range p.plan {
@@ -59,73 +46,86 @@ func New(ctx context.Context, cfg config.RuntimeConfig, contracts *catalog.Catal
 	}
 	slices.Sort(p.datasets)
 	p.datasets = slices.Compact(p.datasets)
-	encoded, err := json.Marshal(contracts)
-	if err != nil {
-		p.Close()
-		return nil, errors.New("could not determine contract revision")
-	}
-	revision := sha256.Sum256(encoded)
-	p.revision = hex.EncodeToString(revision[:])
 	return p, nil
 }
 
-func (p *Pipeline) Close() {
-	if p.postgres != nil {
-		p.postgres.Close()
+// NewCollectionCycle prepares collection and returns a callback for the scheduler
+// and a cleanup function to call after the scheduler has stopped.
+func NewCollectionCycle(ctx context.Context, bootstrap config.BootstrapSettings, initial config.RuntimeSettings,
+	contracts *catalog.Catalog, provider *httpapi.SnapshotProvider,
+) (func(context.Context, time.Time, config.RuntimeSettings), func(), error) {
+	checks, err := quality.New(contracts)
+	if err != nil {
+		return nil, nil, err
 	}
-}
-
-// Schedule runs until cancellation. Configurations without a source plan are idle.
-func (p *Pipeline) Schedule(ctx context.Context, provider *httpapi.SnapshotProvider) error {
-	if len(p.plan) == 0 {
-		return nil
+	encoded, err := json.Marshal(contracts)
+	if err != nil {
+		return nil, nil, errors.New("could not determine contract revision")
 	}
-	if !p.scheduled.CompareAndSwap(false, true) {
-		return pipelines.ErrRunning
-	}
-	defer p.scheduled.Store(false)
-
-	history := provider.History()
+	hash := sha256.Sum256(encoded)
+	revision := hex.EncodeToString(hash[:])
 	var ledger sequence
-	for _, run := range history {
+	for _, run := range provider.History() {
 		ledger.last = max(ledger.last, run.ID)
 	}
-	runner, err := pipelines.New(&ledger, 1, p.config.QueryTimeout)
+
+	active, err := newCollection(ctx, bootstrap.Collection(initial), contracts, checks)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	return pipelines.Schedule(ctx, p.config.PipelineInterval, p.config.RunOnStart, func(tick time.Time) {
-		var snapshot httpapi.Snapshot
-		window := pipelines.Window{Start: tick.Truncate(p.config.BucketWidth).Add(-p.config.Lookback), End: tick}
-		batch := pipelines.Batch{Name: "operational_sources", ContractRevision: p.revision, Tasks: []pipelines.Task{
-			func(ctx context.Context, w pipelines.Window) (int64, error) {
-				return p.collect(ctx, w, &snapshot)
-			},
-		}}
-		run, runErr := runner.Run(ctx, batch, window)
-		if ctx.Err() != nil {
-			return
-		}
-		if run.ID == 0 {
-			log.Print("could not start scheduled DataOps run")
-			return
-		}
-		if runErr != nil {
-			log.Print("scheduled DataOps run completed with source or analytics failures")
-		}
-		stampRun(&snapshot, run, p.datasets)
-		snapshot.Runs = append(snapshot.Runs, history[:min(len(history), p.config.MaxHistoryRuns-1)]...)
-		if err := provider.Publish(ctx, snapshot); err != nil {
-			if ctx.Err() == nil {
-				log.Print(err)
+	applied := initial
+	cycle := func(ctx context.Context, tick time.Time, settings config.RuntimeSettings) {
+		if applied.QueryTimeoutSeconds != settings.QueryTimeoutSeconds || applied.Sources != settings.Sources {
+			next, err := newCollection(ctx, bootstrap.Collection(settings), contracts, checks)
+			if err != nil {
+				if ctx.Err() == nil {
+					log.Print(err)
+				}
+				return
 			}
-			return
+			active.postgres.Close()
+			active, applied = next, settings
 		}
-		history = snapshot.Runs
-	})
+		if len(active.plan) > 0 {
+			active.run(ctx, tick, revision, &ledger, provider)
+		}
+	}
+	return cycle, func() { active.postgres.Close() }, nil
 }
 
-func (p *Pipeline) collect(ctx context.Context, window pipelines.Window, snapshot *httpapi.Snapshot) (int64, error) {
+func (p *collection) run(ctx context.Context, tick time.Time, revision string, ledger *sequence, provider *httpapi.SnapshotProvider) {
+	runner, err := pipelines.New(ledger, 1, p.config.QueryTimeout)
+	if err != nil {
+		log.Print(err)
+		return
+	}
+	var snapshot httpapi.Snapshot
+	window := pipelines.Window{Start: tick.Truncate(p.config.BucketWidth).Add(-p.config.Lookback), End: tick}
+	batch := pipelines.Batch{Name: "operational_sources", ContractRevision: revision, Tasks: []pipelines.Task{
+		func(ctx context.Context, w pipelines.Window) (int64, error) {
+			return p.collect(ctx, w, &snapshot)
+		},
+	}}
+	run, runErr := runner.Run(ctx, batch, window)
+	if ctx.Err() != nil {
+		return
+	}
+	if run.ID == 0 {
+		log.Print("could not start DataOps run")
+		return
+	}
+	if runErr != nil {
+		log.Print("DataOps run completed with source or analytics failures")
+	}
+	stampRun(&snapshot, run, p.datasets)
+	history := provider.History()
+	snapshot.Runs = append(snapshot.Runs, history...)
+	if err := provider.Publish(ctx, snapshot); err != nil && ctx.Err() == nil {
+		log.Print(err)
+	}
+}
+
+func (p *collection) collect(ctx context.Context, window pipelines.Window, snapshot *httpapi.Snapshot) (int64, error) {
 	var rows int64
 	var inputs []analytics.Input
 	var failed bool

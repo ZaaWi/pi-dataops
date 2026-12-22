@@ -1,4 +1,4 @@
-// Package config loads DataOps runtime settings from the environment.
+// Package config loads bootstrap settings and manages live configuration.
 package config
 
 import (
@@ -19,24 +19,27 @@ type Endpoint struct {
 	URL, Token string
 }
 
-type RuntimeConfig struct {
-	PipelineInterval, QueryTimeout, HTTPTimeout   time.Duration
-	Lookback, BucketWidth, PrometheusStep         time.Duration
-	RunOnStart                                    bool
-	SnapshotPath                                  string
-	MaxHistoryRuns                                int
-	PostgresDSNs                                  map[string]string
-	Prometheus, IoTAPI, LabOps, Dimora, AIControl Endpoint
-	PrometheusQuery                               string
-	Correlation                                   analytics.CorrelationConfig
-	Anomaly                                       analytics.AnomalyConfig
-	Forecast                                      analytics.ForecastConfig
+type BootstrapSettings struct {
+	HTTPTimeout, Lookback, BucketWidth, PrometheusStep time.Duration
+	OpsToken, ConfigPath, SnapshotPath                 string
+	PostgresDSNs                                       map[string]string
+	PrometheusQuery                                    string
+	Correlation                                        analytics.CorrelationConfig
+	Anomaly                                            analytics.AnomalyConfig
+	Forecast                                           analytics.ForecastConfig
+	sourceCredentials                                  map[string]Endpoint
 }
 
-func Load() (RuntimeConfig, error) {
-	var c RuntimeConfig
+// CollectionConfig contains the effective inputs for a single configuration version.
+type CollectionConfig struct {
+	BootstrapSettings
+	QueryTimeout                                  time.Duration
+	Prometheus, IoTAPI, LabOps, Dimora, AIControl Endpoint
+}
+
+func LoadBootstrap() (BootstrapSettings, error) {
+	var c BootstrapSettings
 	for key, target := range map[string]*time.Duration{
-		"PIPELINE_INTERVAL": &c.PipelineInterval, "QUERY_TIMEOUT": &c.QueryTimeout,
 		"HTTP_TIMEOUT": &c.HTTPTimeout, "LOOKBACK": &c.Lookback, "BUCKET_WIDTH": &c.BucketWidth,
 		"PROMETHEUS_STEP": &c.PrometheusStep,
 	} {
@@ -45,8 +48,8 @@ func Load() (RuntimeConfig, error) {
 		}
 	}
 	for key, target := range map[string]*int{
-		"MAX_HISTORY_RUNS": &c.MaxHistoryRuns, "CORRELATION_MIN_SAMPLES": &c.Correlation.MinSamples,
-		"ANOMALY_WINDOW": &c.Anomaly.Window, "ANOMALY_MIN_SAMPLES": &c.Anomaly.MinSamples,
+		"CORRELATION_MIN_SAMPLES": &c.Correlation.MinSamples,
+		"ANOMALY_WINDOW":          &c.Anomaly.Window, "ANOMALY_MIN_SAMPLES": &c.Anomaly.MinSamples,
 		"FORECAST_HORIZON": &c.Forecast.Horizon, "FORECAST_MIN_SAMPLES": &c.Forecast.MinSamples,
 	} {
 		if err := parse(key, target, strconv.Atoi, func(v int) bool { return v > 0 }); err != nil {
@@ -61,9 +64,8 @@ func Load() (RuntimeConfig, error) {
 			return c, err
 		}
 	}
-	if err := parse("RUN_ON_START", &c.RunOnStart, strconv.ParseBool, func(bool) bool { return true }); err != nil {
-		return c, err
-	}
+	c.OpsToken = os.Getenv("DATAOPS_OPS_TOKEN")
+	c.ConfigPath = os.Getenv("DATAOPS_CONFIG_PATH")
 	c.SnapshotPath = os.Getenv("DATAOPS_SNAPSHOT_PATH")
 	c.PrometheusQuery = env("PROMETHEUS_QUERY")
 	c.Anomaly.Method = analytics.AnomalyMethod(env("ANOMALY_METHOD"))
@@ -82,31 +84,44 @@ func Load() (RuntimeConfig, error) {
 			c.PostgresDSNs[database] = dsn
 		}
 	}
-	for name, endpoint := range map[string]*Endpoint{
-		"PROMETHEUS": &c.Prometheus, "IOT_API": &c.IoTAPI, "LABOPS": &c.LabOps,
-		"DIMORA": &c.Dimora, "AI_CONTROL": &c.AIControl,
-	} {
-		endpoint.URL, endpoint.Token = env(name+"_URL"), os.Getenv("DATAOPS_"+name+"_TOKEN")
-	}
-	if c.RunOnStart && c.PipelineInterval == 0 {
-		return c, errors.New("DATAOPS_RUN_ON_START requires DATAOPS_PIPELINE_INTERVAL")
-	}
-	if c.PipelineInterval > 0 && len(c.EnabledSources()) > 0 {
-		return c, c.ValidateSources()
+	c.sourceCredentials = make(map[string]Endpoint)
+	for name := range (Sources{}).entries() {
+		if token := os.Getenv("DATAOPS_" + strings.ToUpper(name) + "_TOKEN"); token != "" {
+			c.sourceCredentials[name] = Endpoint{URL: env(strings.ToUpper(name) + "_URL"), Token: token}
+		}
 	}
 	return c, nil
 }
 
-func (c RuntimeConfig) EnabledSources() []string {
+func (b BootstrapSettings) Collection(settings RuntimeSettings) CollectionConfig {
+	endpoint := func(name string, source SourceSettings) Endpoint {
+		if !source.Enabled {
+			return Endpoint{}
+		}
+		result := Endpoint{URL: source.URL}
+		if credentials := b.sourceCredentials[name]; credentials.URL == source.URL {
+			result.Token = credentials.Token
+		}
+		return result
+	}
+	return CollectionConfig{
+		BootstrapSettings: b,
+		QueryTimeout:      time.Duration(settings.QueryTimeoutSeconds) * time.Second,
+		Prometheus:        endpoint("prometheus", settings.Sources.Prometheus),
+		IoTAPI:            endpoint("iot_api", settings.Sources.IoTAPI),
+		LabOps:            endpoint("labops", settings.Sources.LabOps),
+		Dimora:            endpoint("dimora", settings.Sources.Dimora),
+		AIControl:         endpoint("ai_control", settings.Sources.AIControl),
+	}
+}
+
+func (b BootstrapSettings) EnabledSources(settings RuntimeSettings) []string {
 	names := make([]string, 0)
-	for db := range c.PostgresDSNs {
+	for db := range b.PostgresDSNs {
 		names = append(names, "postgres."+db)
 	}
-	for name, endpoint := range map[string]Endpoint{
-		"prometheus": c.Prometheus, "iot_api": c.IoTAPI, "labops": c.LabOps,
-		"dimora": c.Dimora, "ai_control": c.AIControl,
-	} {
-		if endpoint.URL != "" {
+	for name, source := range settings.Sources.entries() {
+		if source.Enabled {
 			names = append(names, name)
 		}
 	}
@@ -114,12 +129,8 @@ func (c RuntimeConfig) EnabledSources() []string {
 	return names
 }
 
-func (c RuntimeConfig) ValidateSources() error {
+func (c CollectionConfig) validateSources() error {
 	switch {
-	case c.QueryTimeout <= 0:
-		return errors.New("scheduled sources require DATAOPS_QUERY_TIMEOUT")
-	case c.MaxHistoryRuns <= 0:
-		return errors.New("scheduled sources require DATAOPS_MAX_HISTORY_RUNS")
 	case c.BucketWidth != time.Hour && c.BucketWidth != 24*time.Hour:
 		return errors.New("DATAOPS_BUCKET_WIDTH must select hourly or daily analytics")
 	case c.Lookback < c.BucketWidth || c.Lookback%c.BucketWidth != 0:
@@ -127,9 +138,9 @@ func (c RuntimeConfig) ValidateSources() error {
 	case c.Lookback > connectors.MaxWindow-c.BucketWidth:
 		return errors.New("DATAOPS_LOOKBACK plus DATAOPS_BUCKET_WIDTH exceeds the bounded source window")
 	case len(c.Correlation.Lags) == 0:
-		return errors.New("scheduled sources require DATAOPS_CORRELATION_LAGS")
+		return errors.New("configured sources require DATAOPS_CORRELATION_LAGS")
 	case c.Prometheus.URL != "" && (c.PrometheusQuery == "" || c.PrometheusStep < time.Millisecond):
-		return errors.New("DATAOPS_PROMETHEUS_URL requires DATAOPS_PROMETHEUS_QUERY and a DATAOPS_PROMETHEUS_STEP of at least one millisecond")
+		return errors.New("the Prometheus source requires DATAOPS_PROMETHEUS_QUERY and a DATAOPS_PROMETHEUS_STEP of at least one millisecond")
 	}
 	if c.Prometheus.URL != "" {
 		if err := connectors.ValidatePrometheusRange(c.Lookback+c.BucketWidth, c.PrometheusStep); err != nil {

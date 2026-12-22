@@ -30,30 +30,6 @@ func shippedCatalog(t *testing.T) *catalog.Catalog {
 	return contracts
 }
 
-func TestUnconfiguredSourcesAreSkipped(t *testing.T) {
-	contracts := shippedCatalog(t)
-	cfg := config.RuntimeConfig{PipelineInterval: time.Millisecond, RunOnStart: true}
-	pipeline, err := New(t.Context(), cfg, contracts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pipeline.Close()
-	provider, err := httpapi.OpenSnapshotProvider(contracts, httpapi.ConfigView{}, "", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := pipeline.Schedule(t.Context(), provider); err != nil {
-		t.Fatal(err)
-	}
-	if len(pipeline.plan) != 0 || len(provider.History()) != 0 {
-		t.Fatal("unconfigured sources produced a run")
-	}
-	result := get(t, provider, "/api/v1/quality")
-	if result != `{"status":"available","items":[]}` {
-		t.Fatalf("unconfigured sources produced quality warnings: %s", result)
-	}
-}
-
 func TestBootCollectionPublishesQualityAndAnalytics(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -84,29 +60,43 @@ func TestBootCollectionPublishesQualityAndAnalytics(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	cfg := config.RuntimeConfig{
-		PipelineInterval: time.Hour, RunOnStart: true, QueryTimeout: time.Second, MaxHistoryRuns: 2,
-		Lookback: 4 * time.Hour, BucketWidth: time.Hour, PrometheusStep: time.Hour, PrometheusQuery: "avg(up)",
-		IoTAPI: config.Endpoint{URL: upstream.URL, Token: "test-secret"}, Prometheus: config.Endpoint{URL: upstream.URL},
-		Correlation: analytics.CorrelationConfig{Lags: []int{0}, MinSamples: 2},
-		Anomaly:     analytics.AnomalyConfig{Method: analytics.ZScore, Window: 3, MinSamples: 2, Threshold: 3, CriticalThreshold: 6},
-		Forecast:    analytics.ForecastConfig{Horizon: 2, MinSamples: 3, BandMultiplier: 1.96},
+	path := filepath.Join(t.TempDir(), "snapshot.json")
+	for key, value := range map[string]string{
+		"PIPELINE_INTERVAL": "1h", "PIPELINE_ENABLED": "true", "RUN_ON_START": "true",
+		"QUERY_TIMEOUT": "5s", "MAX_HISTORY_RUNS": "20", "CONFIG_PATH": "",
+		"SNAPSHOT_PATH": path, "OPS_TOKEN": "test-ops-token",
+		"LOOKBACK": "4h", "BUCKET_WIDTH": "1h", "PROMETHEUS_STEP": "1h", "PROMETHEUS_QUERY": "avg(up)",
+		"IOT_API_URL": upstream.URL, "IOT_API_TOKEN": "test-secret", "PROMETHEUS_URL": upstream.URL,
+		"CORRELATION_LAGS": "0", "CORRELATION_MIN_SAMPLES": "2",
+		"ANOMALY_METHOD": "z_score", "ANOMALY_WINDOW": "3", "ANOMALY_MIN_SAMPLES": "2",
+		"ANOMALY_THRESHOLD": "3", "ANOMALY_CRITICAL_THRESHOLD": "6",
+		"FORECAST_HORIZON": "2", "FORECAST_MIN_SAMPLES": "3", "FORECAST_BAND_MULTIPLIER": "1.96",
+	} {
+		t.Setenv("DATAOPS_"+key, value)
+	}
+	bootstrap, err := config.LoadBootstrap()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.OpenStore(bootstrap)
+	if err != nil {
+		t.Fatal(err)
 	}
 	contracts := shippedCatalog(t)
-	pipeline, err := New(t.Context(), cfg, contracts)
+	provider, err := httpapi.OpenRuntimeSnapshotProvider(contracts, bootstrap, store)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pipeline.Close()
-	path := filepath.Join(t.TempDir(), "snapshot.json")
-	view := httpapi.ConfigView{PipelineInterval: cfg.PipelineInterval.String(), EnabledSources: cfg.EnabledSources()}
-	provider, err := httpapi.OpenSnapshotProvider(contracts, view, path, cfg.MaxHistoryRuns)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cycle, closeCycle, err := NewCollectionCycle(ctx, bootstrap, store.Current(), contracts, provider)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer closeCycle()
+	scheduler := pipelines.NewScheduler(ctx)
 	done := make(chan error, 1)
-	go func() { done <- pipeline.Schedule(ctx, provider) }()
+	go func() { done <- scheduler.Run(store, cycle) }()
 	defer func() {
 		cancel()
 		if err := <-done; !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
@@ -142,11 +132,47 @@ func TestBootCollectionPublishesQualityAndAnalytics(t *testing.T) {
 		t.Fatalf("unexpected analytics: %+v", forecasts.Items)
 	}
 	body := get(t, provider, "/api/v1/config")
-	for _, secret := range []string{upstream.URL, path, "test-secret", "avg(up)"} {
+	for _, secret := range []string{path, "test-secret", "test-ops-token", "avg(up)"} {
 		if strings.Contains(body, secret) {
 			t.Fatalf("config response leaked private settings: %s", body)
 		}
 	}
+	next := store.Current()
+	next.Sources.Prometheus.Enabled = false
+	next.PipelineEnabled = false
+	next, err = store.Update(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if err := scheduler.Trigger(); err == nil {
+			break
+		} else if !errors.Is(err, pipelines.ErrRunning) {
+			t.Fatal(err)
+		}
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			t.Fatal("manual run never queued")
+		}
+	}
+	for len(provider.History()) < 2 {
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			t.Fatal("manual run never published")
+		}
+	}
+	reloaded := provider.History()[0]
+	if reloaded.ID <= run.ID || *reloaded.RowsProcessed != 1 || len(reloaded.DatasetIDs) != 1 {
+		t.Fatalf("manual run did not use reloaded sources: %+v", reloaded)
+	}
+	var active httpapi.ConfigView
+	if err := json.Unmarshal([]byte(get(t, provider, "/api/v1/config")), &active); err != nil ||
+		active.RuntimeSettings == nil || *active.RuntimeSettings != next || len(active.EnabledSources) != 1 || active.LastRunAt == nil {
+		t.Fatalf("public configuration did not reflect the active version: %+v, %v", active, err)
+	}
+
 }
 
 func get(t *testing.T, provider *httpapi.SnapshotProvider, path string) string {
