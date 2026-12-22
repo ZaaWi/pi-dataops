@@ -35,6 +35,10 @@ spec:
               value: "avg(up)"
             - name: DATAOPS_PROMETHEUS_STEP
               value: "5m"
+            - name: DATAOPS_AI_CONTROL_URL
+              value: "http://ai-control.llm-router.svc.cluster.local:8080"
+            - name: DATAOPS_AI_CONTROL_ENABLED
+              value: "false"
             - name: DATAOPS_QUERY_TIMEOUT
               value: "5s"
             - name: DATAOPS_MAX_HISTORY_RUNS
