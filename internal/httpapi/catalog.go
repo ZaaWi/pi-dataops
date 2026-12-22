@@ -30,6 +30,8 @@ type lineageEdge struct {
 
 type dataset struct {
 	ID                  string        `json:"id"`
+	Owner               string        `json:"owner,omitempty"`
+	SourceType          string        `json:"source_type"`
 	Classification      string        `json:"classification"`
 	FreshnessSLASeconds int64         `json:"freshness_sla_seconds"`
 	Projections         []projection  `json:"projections"`
@@ -54,7 +56,11 @@ func projectCatalog(contracts *catalog.Catalog) ([]dataset, map[string]bool) {
 		}
 		entry := dataset{
 			ID: contract.ID, Classification: contract.Classification,
+			SourceType:          contract.SourceType,
 			FreshnessSLASeconds: contract.FreshnessSLASeconds, UpstreamLineage: []lineageEdge{},
+		}
+		if logicalName.MatchString(contract.Owner) {
+			entry.Owner = contract.Owner
 		}
 		for _, schema := range append([]catalog.Projection{contract.Projection}, contract.Additional...) {
 			p := projection{Name: schema.Source, TimestampColumn: schema.TimestampColumn}

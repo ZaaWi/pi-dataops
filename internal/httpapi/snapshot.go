@@ -62,6 +62,26 @@ type PipelineRun struct {
 	RowsProcessed    *int64           `json:"rows_processed"`
 }
 
+type servedRun struct {
+	PipelineRun
+	ErrorSummary string `json:"error_summary,omitempty"`
+}
+
+func projectRuns(runs []PipelineRun) []servedRun {
+	output := make([]servedRun, 0, len(runs))
+	for _, run := range runs {
+		entry := servedRun{PipelineRun: run}
+		switch run.Status {
+		case pipelines.Failed:
+			entry.ErrorSummary = "Pipeline task failed."
+		case pipelines.Cancelled:
+			entry.ErrorSummary = "Pipeline was cancelled or expired."
+		}
+		output = append(output, entry)
+	}
+	return output
+}
+
 // DecodeSnapshot reads a bounded JSON object and rejects unknown fields.
 func DecodeSnapshot(reader io.Reader) (*Snapshot, error) {
 	input := &io.LimitedReader{R: reader, N: maxSnapshotBytes + 1}
@@ -92,14 +112,14 @@ func New(contracts *catalog.Catalog, snapshot *Snapshot) (http.Handler, error) {
 		status, snapshot = "unavailable", &Snapshot{}
 	}
 	admitted := admitSnapshot(snapshot, allowed)
-	return handler{routes: map[string]func(page) any{
+	return withPortal(handler{routes: map[string]func(page) any{
 		"/api/v1/catalog":                list(datasets, "available"),
 		"/api/v1/quality":                list(latestQuality(contracts, allowed, snapshot.Quality), status),
-		"/api/v1/pipelines/runs":         list(admitted.Runs, status),
+		"/api/v1/pipelines/runs":         list(projectRuns(admitted.Runs), status),
 		"/api/v1/analytics/correlations": list(admitted.Correlations, status),
 		"/api/v1/analytics/anomalies":    list(admitted.Anomalies, status),
 		"/api/v1/analytics/forecasts":    list(admitted.Forecasts, status),
-	}}, nil
+	}})
 }
 
 func admitSnapshot(snapshot *Snapshot, allowed map[string]bool) Snapshot {

@@ -1,0 +1,31 @@
+:root {
+  color-scheme: light dark;
+  --canvas: light-dark(#faf9f5, #1b1d1d);
+  --surface: light-dark(#fffefa, #232626);
+  --rail: light-dark(#efeee7, #202222);
+  --line: light-dark(#dbded4, #3d4241);
+  --ink: light-dark(#212b25, #eef0eb);
+  --muted: light-dark(#526158, #b5c0b8);
+  --accent: light-dark(#215a45, #9dd9ba);
+  --accent-bg: light-dark(#e2ece2, #2e473c);
+  --hover: light-dark(#f1f3eb, #2a302e);
+  --good: light-dark(#275d45, #a1dab9);
+  --good-bg: light-dark(#e4efe5, #2a4438);
+  --warn: light-dark(#784d13, #ffd494);
+  --warn-bg: light-dark(#f7ecd7, #4a3a24);
+  --bad: light-dark(#8d3843, #ffb9c0);
+  --bad-bg: light-dark(#f6e5e7, #503238);
+  --neutral: light-dark(#4d565a, #d0d6d8);
+  --neutral-bg: light-dark(#eaeeef, #3a4144);
+  --violet: light-dark(#63448a, #dcc5ff);
+  --violet-bg: light-dark(#eee6f8, #40344e);
+  --blue: light-dark(#315577, #b8d6f6);
+  --blue-bg: light-dark(#e5edf4, #2e4052);
+  --scrim: #0b1512a8;
+  --sans: system-ui, -apple-system, sans-serif;
+  --mono: ui-monospace, monospace;
+  --radius: 8px;
+}
+
+:root[data-theme='alabaster'] { color-scheme: light; }
+:root[data-theme='graphite'] { color-scheme: dark; }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -25,6 +26,11 @@ func testCatalog(t *testing.T) *catalog.Catalog {
 		catalog.Upstream{Asset: "dataset:prometheus_infra", Classification: "ops"},
 		catalog.Upstream{Asset: "/unapproved/asset/path", Classification: "ops"},
 	)
+	for i := range contracts.Datasets {
+		if contracts.Datasets[i].ID == "prometheus_infra" {
+			contracts.Datasets[i].Owner = "unapproved owner detail"
+		}
+	}
 	for _, d := range contracts.Datasets {
 		if d.ID == "prometheus_infra" {
 			d.ID, d.Classification, d.Source = "restricted_fixture", "private", "restricted_projection"
@@ -53,7 +59,7 @@ func request(t *testing.T, api http.Handler, method, target string, status int) 
 		response.Header().Get("Cache-Control") != "no-store" || !json.Valid(response.Body.Bytes()) {
 		t.Fatalf("%s %s returned %d, %s", method, target, response.Code, response.Body.String())
 	}
-	for _, forbidden := range []string{"restricted_fixture", "restricted_projection", "restricted_asset", "excluded_upstream", "ai_verified", "/unapproved/asset/path"} {
+	for _, forbidden := range []string{"restricted_fixture", "restricted_projection", "restricted_asset", "excluded_upstream", "ai_verified", "/unapproved/asset/path", "unapproved owner detail"} {
 		if strings.Contains(response.Body.String(), forbidden) {
 			t.Fatalf("response exposes %q: %s", forbidden, response.Body.String())
 		}
@@ -98,6 +104,8 @@ func TestRoutesServeApprovedSnapshot(t *testing.T) {
 				Status: pipelines.Running, WindowStart: earlier, WindowEnd: at, StartedAt: at},
 			{ID: 2, Pipeline: "quality", DatasetIDs: []string{approved.DatasetID, restricted.DatasetID}, ContractRevision: "rev1", Attempt: 1,
 				Status: pipelines.Succeeded, WindowStart: earlier, WindowEnd: at, StartedAt: at, FinishedAt: &later},
+			{ID: 3, Pipeline: "quality", DatasetIDs: []string{approved.DatasetID}, ContractRevision: "rev1", Attempt: 1,
+				Status: pipelines.Failed, WindowStart: earlier, WindowEnd: at, StartedAt: at, FinishedAt: &later},
 		},
 	}
 	for _, suite := range contracts.Quality {
@@ -137,7 +145,8 @@ func TestRoutesServeApprovedSnapshot(t *testing.T) {
 		t.Fatalf("unexpected first catalog page: %+v", pageOne)
 	}
 	first := pageOne.Items[0]
-	if first.Classification != "ops" || first.FreshnessSLASeconds == 0 || len(first.Projections[0].Fields) == 0 ||
+	if first.Classification != "ops" || first.Owner != "automation-operations" || first.SourceType != "postgres_view" ||
+		first.FreshnessSLASeconds == 0 || len(first.Projections[0].Fields) == 0 ||
 		!slices.Contains(first.UpstreamLineage, lineageEdge{"dataset:prometheus_infra", "ops"}) {
 		t.Fatalf("missing catalog metadata: %+v", first)
 	}
@@ -159,8 +168,9 @@ func TestRoutesServeApprovedSnapshot(t *testing.T) {
 			t.Fatalf("missing suite lacks unavailable state: %+v", suite)
 		}
 	}
-	runs := decode[collection[PipelineRun]](t, request(t, api, http.MethodGet, "/api/v1/pipelines/runs", 200))
-	if len(runs.Items) != 1 || runs.Items[0].ID != 1 || runs.Items[0].Status != pipelines.Running {
+	runs := decode[collection[servedRun]](t, request(t, api, http.MethodGet, "/api/v1/pipelines/runs", 200))
+	if len(runs.Items) != 2 || runs.Items[0].ID != 3 || runs.Items[0].ErrorSummary != "Pipeline task failed." ||
+		runs.Items[1].ID != 1 || runs.Items[1].Status != pipelines.Running || runs.Items[1].ErrorSummary != "" {
 		t.Fatalf("unexpected execution ledger: %+v", runs)
 	}
 	correlations := decode[collection[analytics.Correlation]](t, request(t, api, http.MethodGet, "/api/v1/analytics/correlations", 200))
@@ -176,6 +186,52 @@ func TestRoutesServeApprovedSnapshot(t *testing.T) {
 	if len(forecasts.Items) != 1 || forecasts.Items[0].Estimate != 2 {
 		t.Fatalf("unexpected forecasts: %+v", forecasts)
 	}
+}
+
+func TestPortalServesEmbeddedBuild(t *testing.T) {
+	server, err := New(testCatalog(t), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(method, path string) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, httptest.NewRequest(method, path, nil))
+		return response
+	}
+	index := get(http.MethodGet, "/")
+	if index.Code != 200 || !strings.HasPrefix(index.Header().Get("Content-Type"), "text/html") ||
+		!strings.Contains(index.Body.String(), "<title>DataOps Portal</title>") || index.Header().Get("Cache-Control") != "no-cache" {
+		t.Fatalf("root did not serve the embedded shell: %d, %v", index.Code, index.Header())
+	}
+	fallback := get(http.MethodGet, "/workspace/deep-link")
+	if fallback.Code != 200 || fallback.Body.String() != index.Body.String() {
+		t.Fatalf("portal fallback returned %d", fallback.Code)
+	}
+	head := get(http.MethodHead, "/")
+	if head.Code != 200 || head.Body.Len() != 0 {
+		t.Fatalf("portal HEAD returned %d with %d bytes", head.Code, head.Body.Len())
+	}
+	assets := regexp.MustCompile(`"(\/assets\/[^"]+)"`).FindAllStringSubmatch(index.Body.String(), -1)
+	if len(assets) != 2 {
+		t.Fatalf("expected JavaScript and CSS: %v", assets)
+	}
+	for _, match := range assets {
+		asset := get(http.MethodGet, match[1])
+		if asset.Code != 200 || asset.Body.Len() == 0 || strings.HasPrefix(asset.Header().Get("Content-Type"), "text/html") ||
+			!strings.Contains(asset.Header().Get("Cache-Control"), "immutable") {
+			t.Fatalf("asset %s returned %d, %v", match[1], asset.Code, asset.Header())
+		}
+	}
+	for _, path := range []string{"/assets/", "/assets/missing.js"} {
+		if got := get(http.MethodGet, path).Code; got != 404 {
+			t.Fatalf("%s returned %d", path, got)
+		}
+	}
+	if got := get(http.MethodPost, "/").Code; got != 405 {
+		t.Fatalf("portal POST returned %d", got)
+	}
+	request(t, server, http.MethodGet, "/api", 404)
+	request(t, server, http.MethodGet, "/api/unknown", 404)
 }
 
 func TestReadOnlyMethodsPaginationAndUnavailable(t *testing.T) {
