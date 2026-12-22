@@ -25,8 +25,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: dataops
-          # Set this to the published multi-arch image digest before the first sync.
-          image: ghcr.io/zaawi/pi-dataops:pass5
+          image: ghcr.io/zaawi/pi-dataops@sha256:a828f236506520eeba51f066196a95b85d7ee0531b0215f9143a155e42dc4bce
           envFrom:
             - secretRef:
                 name: dataops-secrets
