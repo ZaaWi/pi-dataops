@@ -31,6 +31,10 @@ spec:
             - secretRef:
                 name: dataops-secrets
           env:
+            - name: DATAOPS_PROMETHEUS_QUERY
+              value: "avg(up)"
+            - name: DATAOPS_PROMETHEUS_STEP
+              value: "5m"
             - name: DATAOPS_QUERY_TIMEOUT
               value: "5s"
             - name: DATAOPS_MAX_HISTORY_RUNS
