@@ -42,10 +42,11 @@ func ForecastTrend(runID int64, series Series, config ForecastConfig) (ForecastR
 	if err := series.validate(); err != nil {
 		return ForecastResult{}, err
 	}
-	if runID < 0 || config.Horizon < 1 || config.Horizon > maxHorizon ||
-		config.MinSamples < 3 || config.MinSamples > maxBuckets ||
-		!finite(config.BandMultiplier) || config.BandMultiplier <= 0 {
-		return ForecastResult{}, errors.New("invalid forecast configuration")
+	if err := config.Validate(); err != nil {
+		return ForecastResult{}, err
+	}
+	if runID < 0 {
+		return ForecastResult{}, errors.New("invalid forecast run ID")
 	}
 	result := ForecastResult{Status: InsufficientData, Forecasts: []Forecast{}}
 	var scale float64
@@ -104,4 +105,12 @@ func ForecastTrend(runID int64, series Series, config ForecastConfig) (ForecastR
 	}
 	result.Status = Available
 	return result, nil
+}
+
+func (c ForecastConfig) Validate() error {
+	if c.Horizon < 1 || c.Horizon > maxHorizon || c.MinSamples < 3 || c.MinSamples > maxBuckets ||
+		!finite(c.BandMultiplier) || c.BandMultiplier <= 0 {
+		return errors.New("invalid forecast configuration")
+	}
+	return nil
 }

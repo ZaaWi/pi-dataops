@@ -1,0 +1,16 @@
+id: labops_status_summary
+owner: platform-operations
+source_type: http
+classification: ops
+ops_mart_eligible: true
+freshness_sla_seconds: 300
+retention:
+  source_policy: upstream_managed
+  artifact_days: 30
+source: labops_status_summary
+timestamp_column: sampled_at
+schema_fields:
+  - {name: sampled_at, type: timestamp, nullable: false}
+  - {name: node_count, type: integer, nullable: false}
+upstream_lineage:
+  - {asset: "labops.status_summary.approved_aggregate_fields", classification: ops}

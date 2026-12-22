@@ -1,6 +1,6 @@
 # DataOps deployment
 
-The container serves the embedded portal and read-only API on port 8080. It loads the packaged contracts from `/app/contracts`. The Deployment currently runs without a results snapshot, so the portal shows the catalog and unavailable results. The connector DSNs are staged for future connector wiring. `dataops serve` opens no source connections.
+The container serves the embedded portal and read-only API on port 8080. It loads the packaged contracts from `/app/contracts`. Supply the [runtime environment](../README.md#runtime-configuration) to enable scheduled collection. The Deployment imports `dataops-secrets` for credentials. Set the non-secret schedule and analytics variables in the workload environment. For persistent history, mount a writable volume and set `DATAOPS_SNAPSHOT_PATH` in that volume. The existing `/tmp` volume only lasts for the lifetime of the Pod.
 
 ## Local verification
 
@@ -21,7 +21,7 @@ The application Kustomization renders the Deployment, ClusterIP Service, HTTP In
 
 ## Operator rollout checklist
 
-1. Publish the reviewed image for `linux/amd64` and `linux/arm64` to the approved registry. Set the image in [deployment.yaml](../k8s/deployment.yaml) to the published image index digest. The checked-in `ghcr.io/zaawi/pi-dataops:pass5` is a placeholder for this step.
+1. Publish the reviewed image for `linux/amd64` and `linux/arm64` to the approved registry. Set the image in [deployment.yaml](../k8s/deployment.yaml) to the published image index digest. Update the pinned digest when rolling out a new build.
 2. In `pi-cluster`, copy [namespace.yaml](../k8s/namespace.yaml) to `namespaces/dataops.yaml` and add `- dataops.yaml` to `namespaces/kustomization.yaml`. Sync `namespace-baselines` first. The namespace enforces Restricted Pod Security and carries `zaawi.github.io/db-access: "true"`, which matches the existing `postgres-access` policy on TCP 5432. [Kubernetes Pod Security Admission](https://kubernetes.io/docs/concepts/security/pod-security-admission/)
 3. Coordinate the password change with any existing consumers of `dataops_ops_ro`. On the shared PostgreSQL instance, open an interactive administrative `psql` session using the existing secure admin connection. For an existing password-authenticated role, enter the new password twice at the prompt.
 
@@ -54,7 +54,7 @@ The application Kustomization renders the Deployment, ClusterIP Service, HTTP In
        dsn = getpass.getpass(f"{database} DSN: ")
        if not dsn.strip():
            raise SystemExit(f"A DSN is required for {database}")
-       data[f"DATAOPS_DSN_{database.upper()}"] = dsn
+       data[f"DATAOPS_PG_DSN_{database.upper()}"] = dsn
    print(json.dumps({
        "apiVersion": "v1",
        "kind": "Secret",
@@ -76,7 +76,7 @@ The application Kustomization renders the Deployment, ClusterIP Service, HTTP In
    ```
 
    The element name gives the Application the `dataops` destination namespace. The shared template selects project `apps`, revision `main`, and path `k8s`. Keep `automated.enabled: false`, `prune: false`, and `selfHeal: false`. Preview the generated Application, then manually sync without pruning.
-7. Confirm that the single Pod is Ready on `vaio-server`, that `/healthz`, `/readyz`, and `/api/v1/catalog` return HTTP 200, and that `http://dataops.pi/#/catalog` renders through Traefik's `web` entrypoint. The LAN DNS wildcard for `.pi` routes the hostname to the ingress address.
+7. Confirm that the single Pod is Ready on `vaio-server`, that `/healthz`, `/readyz`, and `/api/v1/catalog` return HTTP 200, and that `http://dataops.pi/#/catalog` renders through Traefik's `web` entrypoint. After the first scheduled run, check `/api/v1/config` for the last run time and `/api/v1/pipelines/runs` for its status. The LAN DNS wildcard for `.pi` routes the hostname to the ingress address.
 
 ## Connector policy
 
@@ -86,5 +86,5 @@ DataOps egress allows the PostgreSQL and Prometheus pods, CoreDNS, and TCP 8080 
 | --- | --- |
 | `api-server.pi-mix.svc.cluster.local:8080` | `/api/internal/rollup-health` |
 | `labops.backops.svc.cluster.local:8080` | `/api/status/summary` |
-| `home-keep.dimora.svc.cluster.local:8080` | `/api/alerts`, `/api/internal/cassetto/status` |
+| `home-keep.dimora.svc.cluster.local:8080` | `/api/alerts` |
 | `ai-control.llm-router.svc.cluster.local:8080` | `/v1/runs?summary=true` |

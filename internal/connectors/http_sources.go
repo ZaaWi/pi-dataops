@@ -14,6 +14,7 @@ type HTTPSourceConfig struct {
 }
 
 type HTTPConfig struct {
+	Timeout                                    time.Duration
 	PiMix, LabOps, Dimora, Cassetto, AIControl HTTPSourceConfig
 }
 
@@ -37,7 +38,7 @@ func NewHTTPSources(config HTTPConfig) (*HTTPSources, error) {
 		if source.config.BaseURL == "" {
 			continue
 		}
-		configured, err := newEndpoint(source.config.BaseURL, source.config.BearerToken)
+		configured, err := newEndpoint(source.config.BaseURL, source.config.BearerToken, config.Timeout)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", source.name, err)
 		}

@@ -151,11 +151,11 @@ func TestRoutesServeApprovedSnapshot(t *testing.T) {
 		t.Fatalf("missing catalog metadata: %+v", first)
 	}
 	remainder := decode[collection[dataset]](t, request(t, api, http.MethodGet, "/api/v1/catalog?offset=1&limit=100", 200))
-	if len(remainder.Items) != 6 || remainder.NextOffset != nil {
+	if len(remainder.Items) != 10 || remainder.NextOffset != nil {
 		t.Fatalf("unexpected remaining catalog page: %+v", remainder)
 	}
 	q := decode[collection[QualitySuite]](t, request(t, api, http.MethodGet, "/api/v1/quality", 200))
-	if len(q.Items) != 8 {
+	if len(q.Items) != 12 {
 		t.Fatalf("unexpected suite count: %d", len(q.Items))
 	}
 	expected := map[string]quality.Status{approved.DatasetID: quality.Healthy, other.DatasetID: quality.Stale, "appdb_audit": quality.Degraded}
@@ -240,7 +240,7 @@ func TestReadOnlyMethodsPaginationAndUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{
-		"/healthz", "/readyz", "/api/v1/catalog", "/api/v1/quality", "/api/v1/pipelines/runs",
+		"/healthz", "/readyz", "/api/v1/config", "/api/v1/catalog", "/api/v1/quality", "/api/v1/pipelines/runs",
 		"/api/v1/analytics/correlations", "/api/v1/analytics/anomalies", "/api/v1/analytics/forecasts",
 	} {
 		for _, method := range []string{http.MethodPost, http.MethodHead, http.MethodPut, http.MethodDelete, http.MethodOptions} {

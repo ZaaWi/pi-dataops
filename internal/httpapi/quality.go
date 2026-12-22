@@ -8,7 +8,7 @@ import (
 	"dataops/internal/quality"
 )
 
-func latestQuality(contracts *catalog.Catalog, allowed map[string]bool, results []QualitySuite) []QualitySuite {
+func latestQuality(contracts *catalog.Catalog, allowed map[string]bool, results []QualitySuite, includeMissing bool) []QualitySuite {
 	latest := make(map[[2]string]QualitySuite)
 	for _, result := range results {
 		if !allowed[result.DatasetID] || result.ObservedAt == nil || result.ObservedAt.IsZero() || result.RunID < 0 {
@@ -26,7 +26,10 @@ func latestQuality(contracts *catalog.Catalog, allowed map[string]bool, results 
 		if !allowed[contract.DatasetID] {
 			continue
 		}
-		input := latest[[2]string{contract.DatasetID, contract.Projection}]
+		input, exists := latest[[2]string{contract.DatasetID, contract.Projection}]
+		if !exists && !includeMissing {
+			continue
+		}
 		suite := QualitySuite{
 			DatasetID: contract.DatasetID, Projection: contract.Projection, RunID: input.RunID,
 			Status: quality.Healthy, Checks: make([]CheckResult, 0, len(contract.Checks)),

@@ -25,8 +25,6 @@ const (
 var ErrRunning = errors.New("pipeline is already running")
 var errTaskFailed = errors.New("pipeline task failed")
 
-const ledgerTimeout = 5 * time.Second
-
 type Window struct {
 	Start, End time.Time
 }
@@ -60,17 +58,18 @@ type Batch struct {
 }
 
 type Runner struct {
-	ledger  Ledger
-	slots   chan struct{}
-	mu      sync.Mutex
-	running map[string]bool
+	ledger        Ledger
+	ledgerTimeout time.Duration
+	slots         chan struct{}
+	mu            sync.Mutex
+	running       map[string]bool
 }
 
-func New(ledger Ledger, concurrency int) (*Runner, error) {
-	if ledger == nil || concurrency <= 0 {
-		return nil, errors.New("pipeline runner requires a ledger and positive concurrency")
+func New(ledger Ledger, concurrency int, ledgerTimeout time.Duration) (*Runner, error) {
+	if ledger == nil || concurrency <= 0 || ledgerTimeout <= 0 {
+		return nil, errors.New("pipeline runner requires a ledger, positive concurrency, and a positive ledger timeout")
 	}
-	return &Runner{ledger: ledger, slots: make(chan struct{}, concurrency), running: make(map[string]bool)}, nil
+	return &Runner{ledger: ledger, ledgerTimeout: ledgerTimeout, slots: make(chan struct{}, concurrency), running: make(map[string]bool)}, nil
 }
 
 // Run executes a batch on demand. An overlapping run of the same pipeline is
@@ -105,7 +104,7 @@ func (r *Runner) Run(ctx context.Context, batch Batch, window Window) (Run, erro
 		StartedAt: started.UTC(), Status: Running,
 	}
 	// Finish the ledger write even if cancellation arrives during insertion.
-	startCtx, stopStart := context.WithTimeout(context.WithoutCancel(ctx), ledgerTimeout)
+	startCtx, stopStart := context.WithTimeout(context.WithoutCancel(ctx), r.ledgerTimeout)
 	id, err := r.ledger.Start(startCtx, run)
 	stopStart()
 	if err != nil {
@@ -124,7 +123,7 @@ func (r *Runner) Run(ctx context.Context, batch Batch, window Window) (Run, erro
 	run.Duration = time.Since(started)
 	run.FinishedAt = run.StartedAt.Add(run.Duration)
 	// The ledger must be closed out even when the work context was cancelled.
-	finishCtx, stopFinish := context.WithTimeout(context.WithoutCancel(ctx), ledgerTimeout)
+	finishCtx, stopFinish := context.WithTimeout(context.WithoutCancel(ctx), r.ledgerTimeout)
 	defer stopFinish()
 	return run, errors.Join(err, r.ledger.Finish(finishCtx, run))
 }
@@ -191,17 +190,32 @@ func (r *Runner) Schedule(ctx context.Context, batch Batch, interval, lookback t
 	if interval <= 0 || lookback <= 0 {
 		return errors.New("pipeline schedule requires positive interval and lookback")
 	}
+	return Schedule(ctx, interval, false, func(tick time.Time) {
+		run, err := r.Run(ctx, batch, Window{Start: tick.Add(-lookback), End: tick})
+		if observe != nil && !errors.Is(err, ErrRunning) {
+			observe(run, err)
+		}
+	})
+}
+
+// Schedule invokes tick serially until cancellation. Tick must honor ctx.
+func Schedule(ctx context.Context, interval time.Duration, runOnStart bool, tick func(time.Time)) error {
+	if interval <= 0 {
+		return errors.New("pipeline schedule requires a positive interval")
+	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-	for {
+	if runOnStart && ctx.Err() == nil {
+		tick(time.Now().UTC())
+	}
+	for ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
-		case tick := <-ticker.C:
-			run, err := r.Run(ctx, batch, Window{Start: tick.Add(-lookback), End: tick})
-			if observe != nil && !errors.Is(err, ErrRunning) {
-				observe(run, err)
+		case at := <-ticker.C:
+			if ctx.Err() == nil {
+				tick(at.UTC())
 			}
 		}
 	}
+	return ctx.Err()
 }

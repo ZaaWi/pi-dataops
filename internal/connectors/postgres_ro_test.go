@@ -38,19 +38,28 @@ func TestApprovedPostgresViewsMatchCatalog(t *testing.T) {
 }
 
 func TestPostgresReadOnlyConfiguration(t *testing.T) {
-	config, err := postgresConfig("home_keep", "postgres://dataops_ops_ro@loopback.invalid/postgres?pool_max_conns=50&default_transaction_read_only=off")
+	config, err := postgresConfig("home_keep", "postgres://dataops_ops_ro@loopback.invalid/postgres?pool_max_conns=50&default_transaction_read_only=off", time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if config.MaxConns != 2 || config.ConnConfig.Database != "home_keep" ||
 		config.ConnConfig.RuntimeParams["default_transaction_read_only"] != "on" ||
-		config.ConnConfig.ConnectTimeout != sourceTimeout {
+		config.ConnConfig.ConnectTimeout != time.Second {
 		t.Fatalf("unexpected connection bounds")
 	}
-	if _, err := postgresConfig("home_keep", "postgres://appuser@loopback.invalid/postgres"); err == nil {
+	if _, err := postgresConfig("home_keep", "postgres://appuser@loopback.invalid/postgres", time.Second); err == nil {
 		t.Fatal("accepted non-reader role")
 	}
-	client, err := NewPostgresRO(t.Context(), nil)
+	for _, dsn := range []string{
+		"postgres://dataops_ops_ro@/home_keep",
+		"postgres://dataops_ops_ro@loopback.invalid/home_keep?host=",
+		"postgres://dataops_ops_ro@loopback.invalid,/home_keep",
+	} {
+		if _, err := postgresConfig("home_keep", dsn, time.Second); err == nil {
+			t.Fatal("accepted a DSN with an implicit host")
+		}
+	}
+	client, err := NewPostgresRO(t.Context(), nil, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}

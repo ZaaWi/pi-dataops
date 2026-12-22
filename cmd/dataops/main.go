@@ -5,15 +5,17 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
 	"dataops/internal/catalog"
+	"dataops/internal/config"
 	"dataops/internal/httpapi"
+	"dataops/internal/live"
 )
 
 func main() {
@@ -74,46 +76,73 @@ func flagExit(err error) int {
 }
 
 func serve(address, snapshotPath string, contracts *catalog.Catalog) error {
-	var snapshot *httpapi.Snapshot
-	if snapshotPath != "" {
-		file, err := os.Open(snapshotPath)
-		if err != nil {
-			return fmt.Errorf("open serving snapshot: %w", err)
-		}
-		snapshot, err = httpapi.DecodeSnapshot(file)
-		_ = file.Close()
-		if err != nil {
-			return err
-		}
-	}
-	handler, err := httpapi.New(contracts, snapshot)
+	cfg, err := config.Load()
 	if err != nil {
 		return err
 	}
+	if snapshotPath != "" {
+		cfg.SnapshotPath = snapshotPath
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	pipeline, err := live.New(ctx, cfg, contracts)
+	if err != nil {
+		return err
+	}
+	defer pipeline.Close()
+	view := httpapi.ConfigView{EnabledSources: cfg.EnabledSources()}
+	if cfg.PipelineInterval != 0 {
+		view.PipelineInterval = cfg.PipelineInterval.String()
+	}
+	provider, err := httpapi.OpenSnapshotProvider(contracts, view, cfg.SnapshotPath, cfg.MaxHistoryRuns)
+	if err != nil {
+		return err
+	}
+	handler, err := provider.Handler()
+	if err != nil {
+		return err
+	}
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		return err
 	}
 	server := &http.Server{
-		Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
-		WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10,
+		Handler: handler, BaseContext: func(net.Listener) context.Context { return ctx },
+		ReadHeaderTimeout: cfg.HTTPTimeout, ReadTimeout: cfg.HTTPTimeout,
+		WriteTimeout: cfg.HTTPTimeout, IdleTimeout: cfg.HTTPTimeout, MaxHeaderBytes: 16 << 10,
 	}
+	scheduled := make(chan struct{})
+	go func() {
+		defer close(scheduled)
+		if err := pipeline.Schedule(ctx, provider); err != nil && !errors.Is(err, context.Canceled) {
+			log.Print(err)
+		}
+	}()
+	defer func() {
+		stop()
+		<-scheduled
+	}()
+
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(listener) }()
 	select {
 	case err := <-done:
+		_ = server.Close()
 		return err
 	case <-ctx.Done():
-		stop()
-		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := server.Shutdown(shutdown); err != nil {
+		var err error
+		if cfg.HTTPTimeout > 0 {
+			shutdown, cancel := context.WithTimeout(context.Background(), cfg.HTTPTimeout)
+			defer cancel()
+			err = server.Shutdown(shutdown)
+		} else {
+			err = server.Close()
+		}
+		if err != nil {
 			_ = server.Close()
 			return err
 		}
-		err := <-done
+		err = <-done
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}

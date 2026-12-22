@@ -1,0 +1,10 @@
+dataset_id: dimora_alert_summary
+projection: dimora_alert_summary
+status_rules:
+  pass: healthy
+  timing_breach: stale
+  data_breach: degraded
+  no_evidence: unavailable
+checks:
+  - {id: freshness, kind: freshness_lag, columns: [observed_at]}
+  - {id: required, kind: non_null, columns: [observed_at, returned_alerts]}

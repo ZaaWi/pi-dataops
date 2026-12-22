@@ -33,7 +33,7 @@ func TestPrometheusInstantAndRange(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	prom, err := NewPrometheus(server.URL, "")
+	prom, err := NewPrometheus(server.URL, "", 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func TestPrometheusNoEvidence(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprint(w, tc.body)
 		}))
-		prom, err := NewPrometheus(server.URL, "")
+		prom, err := NewPrometheus(server.URL, "", 5*time.Second)
 		if err != nil {
 			server.Close()
 			t.Fatal(err)

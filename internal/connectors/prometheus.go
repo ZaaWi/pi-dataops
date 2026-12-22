@@ -3,6 +3,7 @@ package connectors
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"net/url"
 	"strconv"
@@ -10,7 +11,10 @@ import (
 	"time"
 )
 
-type Prometheus struct{ source endpoint }
+type Prometheus struct {
+	source  endpoint
+	timeout time.Duration
+}
 
 type Sample struct {
 	At    time.Time
@@ -22,12 +26,12 @@ type Series struct {
 	Samples []Sample
 }
 
-func NewPrometheus(baseURL, bearerToken string) (*Prometheus, error) {
-	source, err := newEndpoint(baseURL, bearerToken)
+func NewPrometheus(baseURL, bearerToken string, timeout time.Duration) (*Prometheus, error) {
+	source, err := newEndpoint(baseURL, bearerToken, timeout)
 	if err != nil {
 		return nil, err
 	}
-	return &Prometheus{source: source}, nil
+	return &Prometheus{source: source, timeout: timeout}, nil
 }
 
 func (p *Prometheus) Instant(ctx context.Context, expression string, at time.Time) Result[[]Series] {
@@ -38,14 +42,21 @@ func (p *Prometheus) Instant(ctx context.Context, expression string, at time.Tim
 }
 
 func (p *Prometheus) Range(ctx context.Context, expression string, start, end time.Time, step time.Duration) Result[[]Series] {
-	if !end.After(start) || end.Sub(start) > maxWindow || step < time.Millisecond || end.Sub(start)/step >= 10000 {
-		return failure[[]Series](Error, "invalid Prometheus range window or step")
+	if err := ValidatePrometheusRange(end.Sub(start), step); err != nil {
+		return Result[[]Series]{State: Error, Err: err}
 	}
 	return p.query(ctx, "/api/v1/query_range", expression, url.Values{
 		"start": {start.UTC().Format(time.RFC3339Nano)},
 		"end":   {end.UTC().Format(time.RFC3339Nano)},
 		"step":  {strconv.FormatFloat(step.Seconds(), 'f', -1, 64)},
 	})
+}
+
+func ValidatePrometheusRange(window, step time.Duration) error {
+	if window <= 0 || window > MaxWindow || step < time.Millisecond || window/step >= 10000 {
+		return errors.New("invalid Prometheus range window or step")
+	}
+	return nil
 }
 
 type promResponse struct {
@@ -68,7 +79,9 @@ func (p *Prometheus) query(ctx context.Context, path, expression string, params 
 		return failure[[]Series](Error, "invalid Prometheus expression length")
 	}
 	params.Set("query", expression)
-	params.Set("timeout", sourceTimeout.String())
+	if p.timeout > 0 {
+		params.Set("timeout", p.timeout.String())
+	}
 	received := getJSON[promResponse](ctx, p.source, path, params)
 	if received.State != Available {
 		return propagate[promResponse, []Series](received)

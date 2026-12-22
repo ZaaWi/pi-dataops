@@ -1,0 +1,10 @@
+dataset_id: iot_rollup_health
+projection: iot_rollup_health
+status_rules:
+  pass: healthy
+  timing_breach: stale
+  data_breach: degraded
+  no_evidence: unavailable
+checks:
+  - {id: freshness, kind: freshness_lag, columns: [observed_at]}
+  - {id: required, kind: non_null, columns: [observed_at, dirty_series_count, oldest_dirty_lag_seconds]}

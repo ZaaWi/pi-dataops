@@ -38,7 +38,7 @@ func (l *memoryLedger) Finish(ctx context.Context, run Run) error {
 
 func TestSingleFlightAndCancellationLedger(t *testing.T) {
 	ledger := new(memoryLedger)
-	runner, err := New(ledger, 2)
+	runner, err := New(ledger, 2, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestSingleFlightAndCancellationLedger(t *testing.T) {
 }
 
 func TestPipelineConcurrencyAndFailure(t *testing.T) {
-	runner, err := New(new(memoryLedger), 2)
+	runner, err := New(new(memoryLedger), 2, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +146,7 @@ func TestPipelineConcurrencyAndFailure(t *testing.T) {
 }
 
 func TestScheduleRunsAndStops(t *testing.T) {
-	runner, err := New(new(memoryLedger), 1)
+	runner, err := New(new(memoryLedger), 1, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}

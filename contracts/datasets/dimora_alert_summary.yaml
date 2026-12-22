@@ -1,0 +1,16 @@
+id: dimora_alert_summary
+owner: platform-operations
+source_type: http
+classification: ops
+ops_mart_eligible: true
+freshness_sla_seconds: 300
+retention:
+  source_policy: upstream_managed
+  artifact_days: 30
+source: dimora_alert_summary
+timestamp_column: observed_at
+schema_fields:
+  - {name: observed_at, type: timestamp, nullable: false}
+  - {name: returned_alerts, type: integer, nullable: false}
+upstream_lineage:
+  - {asset: "dimora.alerts.returned_alert_count", classification: ops}

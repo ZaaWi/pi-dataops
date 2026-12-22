@@ -35,10 +35,11 @@ type Anomaly struct {
 }
 
 type AnomalyConfig struct {
-	Method     AnomalyMethod
-	Window     int // Number of preceding buckets, including gaps.
-	MinSamples int
-	Threshold  float64 // Critical starts at twice this score.
+	Method            AnomalyMethod
+	Window            int // Number of preceding buckets, including gaps.
+	MinSamples        int
+	Threshold         float64
+	CriticalThreshold float64
 }
 
 const maxAnomalyWindow = 256
@@ -49,10 +50,11 @@ func DetectAnomalies(runID int64, series Series, config AnomalyConfig) ([]Anomal
 	if err := series.validate(); err != nil {
 		return nil, err
 	}
-	if runID < 0 || config.Window > maxAnomalyWindow || config.MinSamples < 2 ||
-		config.MinSamples > config.Window || !finite(config.Threshold) || config.Threshold <= 0 ||
-		(config.Method != ZScore && config.Method != MAD) {
-		return nil, errors.New("invalid anomaly configuration")
+	if err := config.Validate(); err != nil {
+		return nil, err
+	}
+	if runID < 0 {
+		return nil, errors.New("invalid anomaly run ID")
 	}
 	scratch := make([]float64, 0, config.Window)
 	output := make([]Anomaly, 0)
@@ -84,7 +86,7 @@ func DetectAnomalies(runID int64, series Series, config AnomalyConfig) ([]Anomal
 			continue
 		}
 		severity := Warning
-		if score/config.Threshold >= 2 {
+		if score >= config.CriticalThreshold {
 			severity = Critical
 		}
 		output = append(output, Anomaly{
@@ -118,4 +120,13 @@ func anomalyBaseline(method AnomalyMethod, values []float64) (center, spread flo
 func median(sorted []float64) float64 {
 	n := len(sorted)
 	return (sorted[(n-1)/2] + sorted[n/2]) / 2
+}
+
+func (c AnomalyConfig) Validate() error {
+	if c.Window > maxAnomalyWindow || c.MinSamples < 2 || c.MinSamples > c.Window ||
+		!finite(c.Threshold) || c.Threshold <= 0 || !finite(c.CriticalThreshold) || c.CriticalThreshold <= c.Threshold ||
+		(c.Method != ZScore && c.Method != MAD) {
+		return errors.New("invalid anomaly configuration")
+	}
+	return nil
 }

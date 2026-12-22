@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
 
 const maxResponseBytes = 1 << 20
@@ -18,14 +19,14 @@ type endpoint struct {
 	client *http.Client
 }
 
-func newEndpoint(base, token string) (endpoint, error) {
+func newEndpoint(base, token string, timeout time.Duration) (endpoint, error) {
 	parsed, err := url.Parse(base)
 	if err != nil || parsed.Hostname() == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") ||
 		parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
 		return endpoint{}, errors.New("invalid source base URL")
 	}
 	return endpoint{base: parsed, token: token, client: &http.Client{
-		Timeout:       sourceTimeout,
+		Timeout:       timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}, nil
 }

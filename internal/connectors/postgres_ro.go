@@ -4,6 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -13,9 +17,8 @@ import (
 )
 
 const (
-	sourceTimeout = 5 * time.Second
-	maxWindow     = 31 * 24 * time.Hour
-	maxRows       = 10000
+	MaxWindow = 31 * 24 * time.Hour
+	maxRows   = 10000
 )
 
 type view struct {
@@ -36,16 +39,20 @@ var approvedViews = map[string]view{
 }
 
 type PostgresRO struct {
-	pools map[string]*pgxpool.Pool
+	pools   map[string]*pgxpool.Pool
+	timeout time.Duration
 }
 
 // NewPostgresRO creates one lazy pool per configured database. Omitted
 // databases return unavailable. DSNs are supplied by the caller and discarded
 // from diagnostics. Call Close once all reads have completed.
-func NewPostgresRO(ctx context.Context, dsns map[string]string) (*PostgresRO, error) {
-	client := &PostgresRO{pools: make(map[string]*pgxpool.Pool, len(dsns))}
+func NewPostgresRO(ctx context.Context, dsns map[string]string, timeout time.Duration) (*PostgresRO, error) {
+	client := &PostgresRO{timeout: timeout, pools: make(map[string]*pgxpool.Pool, len(dsns))}
 	for database, dsn := range dsns {
-		config, err := postgresConfig(database, dsn)
+		if dsn == "" {
+			continue
+		}
+		config, err := postgresConfig(database, dsn, timeout)
 		if err != nil {
 			client.Close()
 			return nil, err
@@ -60,14 +67,24 @@ func NewPostgresRO(ctx context.Context, dsns map[string]string) (*PostgresRO, er
 	return client, nil
 }
 
-func postgresConfig(database, dsn string) (*pgxpool.Config, error) {
+func postgresConfig(database, dsn string, timeout time.Duration) (*pgxpool.Config, error) {
 	switch database {
 	case "pi_mix", "home_keep", "appdb", "ai_control", "litellm":
 	default:
 		return nil, errors.New("unapproved PostgreSQL source database")
 	}
-	if dsn == "" {
-		return nil, fmt.Errorf("missing PostgreSQL configuration for %s", database)
+	endpoint, err := url.Parse(dsn)
+	if err != nil || (endpoint.Scheme != "postgres" && endpoint.Scheme != "postgresql") || timeout <= 0 {
+		return nil, fmt.Errorf("invalid PostgreSQL reader configuration for %s", database)
+	}
+	hosts := endpoint.Host
+	if override, ok := endpoint.Query()["host"]; ok {
+		hosts = override[len(override)-1]
+	}
+	for host := range strings.SplitSeq(hosts, ",") {
+		if strings.TrimSpace(host) == "" || (hosts == endpoint.Host && strings.HasPrefix(host, ":")) {
+			return nil, fmt.Errorf("PostgreSQL reader configuration requires an explicit host for %s", database)
+		}
 	}
 	config, err := pgxpool.ParseConfig(dsn)
 	if err != nil || config.ConnConfig.User != "dataops_ops_ro" {
@@ -77,11 +94,12 @@ func postgresConfig(database, dsn string) (*pgxpool.Config, error) {
 	config.MinConns = 0
 	config.MinIdleConns = 0
 	config.ConnConfig.Database = database
-	config.ConnConfig.ConnectTimeout = sourceTimeout
+	config.ConnConfig.ConnectTimeout = timeout
+	config.ConnConfig.DialFunc = (&net.Dialer{Timeout: timeout}).DialContext
 	config.ConnConfig.RuntimeParams["default_transaction_read_only"] = "on"
 	config.ConnConfig.RuntimeParams["search_path"] = "pg_catalog"
 	config.ConnConfig.RuntimeParams["TimeZone"] = "UTC"
-	config.ConnConfig.RuntimeParams["statement_timeout"] = "5000"
+	config.ConnConfig.RuntimeParams["statement_timeout"] = strconv.FormatInt(max(1, timeout.Milliseconds()), 10)
 	config.AfterConnect = func(_ context.Context, conn *pgx.Conn) error {
 		conn.TypeMap().RegisterType(&pgtype.Type{
 			Name: "timestamp", OID: pgtype.TimestampOID,
@@ -90,6 +108,10 @@ func postgresConfig(database, dsn string) (*pgxpool.Config, error) {
 		return nil
 	}
 	return config, nil
+}
+
+func (p *PostgresRO) Configured(projection string) bool {
+	return p.pools[approvedViews[projection].database] != nil
 }
 
 func (p *PostgresRO) Close() {
@@ -103,14 +125,14 @@ func (p *PostgresRO) Read(ctx context.Context, projection string, start, end tim
 	if !ok {
 		return failure[[]Row](Error, "unapproved PostgreSQL view")
 	}
-	if !end.After(start) || end.Sub(start) > maxWindow {
+	if !end.After(start) || end.Sub(start) > MaxWindow {
 		return failure[[]Row](Error, "invalid PostgreSQL source window")
 	}
 	pool := p.pools[v.database]
 	if pool == nil {
 		return failure[[]Row](Unavailable, "PostgreSQL source is unconfigured")
 	}
-	ctx, cancel := context.WithTimeout(ctx, sourceTimeout)
+	ctx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -151,9 +173,6 @@ func (p *PostgresRO) Read(ctx context.Context, projection string, start, end tim
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return postgresReadError(ctx, err)
-	}
-	if len(result) == 0 {
-		return failure[[]Row](Unavailable, "PostgreSQL source window is empty")
 	}
 	return available(result)
 }

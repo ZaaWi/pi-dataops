@@ -2,7 +2,7 @@
 
 DataOps defines how operational data is cataloged, checked, and served across PostgreSQL and Prometheus. Source systems retain their data. DataOps owns contracts, lineage, quality results, execution history, and compact derived artifacts.
 
-Pass 2 adds read-only PostgreSQL, Prometheus, and HTTP connectors, a contract-driven quality engine, and a batch runner with a PostgreSQL execution ledger. Pass 3 adds bounded UTC analytics and a read-only HTTP API for approved catalog metadata and local results snapshots. Pass 4 embeds the DataOps Portal for browsing the catalog, quality suites, pipeline runs, and analytics.
+The DataOps Portal serves the catalog, quality results, pipeline history, and analytics. In scheduled mode, a single in-process worker reads configured sources and publishes each completed batch to the API.
 
 ## Local checks
 
@@ -28,20 +28,60 @@ go run ./cmd/dataops serve -listen "$DATAOPS_LISTEN"
 go run ./cmd/dataops serve -listen "$DATAOPS_LISTEN" -snapshot path/to/results.json
 ```
 
-The server loads the catalog and optional JSON snapshot at startup and shuts down on SIGINT or SIGTERM. Open the bind address in a browser to use the portal. Bind it only to an interface with the intended operator access.
+The server loads the catalog and restores a results snapshot when the configured file exists. It stops scheduled work on SIGINT or SIGTERM. Open the bind address in a browser to use the portal.
+
+### Runtime configuration
+
+Set `DATAOPS_PIPELINE_INTERVAL` to enable scheduled collection. Set `DATAOPS_RUN_ON_START=true` to collect immediately after boot. Every upstream is optional. An empty DSN or URL omits that source from the run and from new quality results.
+
+| Variable | Setting |
+| --- | --- |
+| `DATAOPS_PIPELINE_INTERVAL` | Time between ticks as a Go duration |
+| `DATAOPS_QUERY_TIMEOUT` | Deadline for each configured source read |
+| `DATAOPS_HTTP_TIMEOUT` | Optional timeout for inbound HTTP and graceful HTTP shutdown |
+| `DATAOPS_SNAPSHOT_PATH` | Optional path in an existing writable directory. Each completed batch is written by atomic rename. `-snapshot` overrides this setting. |
+| `DATAOPS_MAX_HISTORY_RUNS` | Positive cap on retained runs |
+| `DATAOPS_PG_DSN_PI_MIX`, `DATAOPS_PG_DSN_HOME_KEEP`, `DATAOPS_PG_DSN_APPDB`, `DATAOPS_PG_DSN_AI_CONTROL`, `DATAOPS_PG_DSN_LITELLM` | PostgreSQL URI DSNs with explicit hosts and the `dataops_ops_ro` role |
+| `DATAOPS_PROMETHEUS_URL` | Prometheus base URL. Also set `DATAOPS_PROMETHEUS_QUERY` to an approved unlabeled scrape availability ratio and `DATAOPS_PROMETHEUS_STEP` to the range query step. |
+| `DATAOPS_IOT_API_URL`, `DATAOPS_LABOPS_URL`, `DATAOPS_DIMORA_URL`, `DATAOPS_AI_CONTROL_URL` | Base URLs for the rollup health, status summary, alert summary, and AI run summary endpoints |
+| `DATAOPS_<SOURCE>_TOKEN` | Optional bearer token for any HTTP source. Use the same prefix as its URL variable. |
+
+Scheduled collection requires a query timeout, history limit, and the analytics settings below. These values are an example to set in the environment alongside the chosen source settings.
+
+```sh
+export DATAOPS_PIPELINE_INTERVAL=5m
+export DATAOPS_QUERY_TIMEOUT=5s
+export DATAOPS_HTTP_TIMEOUT=10s
+export DATAOPS_MAX_HISTORY_RUNS=100
+export DATAOPS_LOOKBACK=72h
+export DATAOPS_BUCKET_WIDTH=1h
+export DATAOPS_CORRELATION_LAGS=0
+export DATAOPS_CORRELATION_MIN_SAMPLES=6
+export DATAOPS_ANOMALY_METHOD=mad
+export DATAOPS_ANOMALY_WINDOW=24
+export DATAOPS_ANOMALY_MIN_SAMPLES=6
+export DATAOPS_ANOMALY_THRESHOLD=3
+export DATAOPS_ANOMALY_CRITICAL_THRESHOLD=6
+export DATAOPS_FORECAST_HORIZON=6
+export DATAOPS_FORECAST_MIN_SAMPLES=6
+export DATAOPS_FORECAST_BAND_MULTIPLIER=1.96
+```
+
+The lookback uses whole buckets and must fit the bounded source window. Bucket width selects hourly or daily UTC analytics. Correlation lags are a comma-separated list in buckets. The anomaly method accepts `mad` or `z_score`. Forecast horizon is in buckets. Quality thresholds come from the catalog and assertion YAML files.
 
 | Route | Response |
 | --- | --- |
 | `/`, `/#/catalog`, `/#/quality`, `/#/pipelines`, `/#/analytics` | Embedded portal and hash-routed workspaces |
 | `/healthz`, `/readyz` | Process and serving readiness |
+| `/api/v1/config` | Pipeline interval, configured source names, snapshot-path flag, and last completed run timestamp |
 | `/api/v1/catalog` | Public and ops datasets, source types, logical owner names, schemas, freshness SLAs, and upstream DAG edges |
 | `/api/v1/quality` | Latest observation per approved suite with per-check status and evidence |
 | `/api/v1/pipelines/runs` | Redacted execution ledger, newest run first |
 | `/api/v1/analytics/correlations`, `/api/v1/analytics/anomalies`, `/api/v1/analytics/forecasts` | Derived insights over approved datasets |
 
-List responses have `status`, `items`, and `next_offset` when another page exists. Use `limit` from 1 to 100 (default 50) and a zero-based `offset`. Without a snapshot, result collections report `unavailable` and quality lists each approved suite with unavailable checks. Suite status precedence is degraded, stale, unavailable, then healthy.
+List responses have `status`, `items`, and `next_offset` when another page exists. Use `limit` from 1 to 100 (default 50) and a zero-based `offset`. Configured runs publish quality only for the projections they attempted. A source failure produces unavailable checks for that projection and the batch still publishes results from the other sources. Suite status precedence is degraded, stale, unavailable, then healthy.
 
-The snapshot is an object with optional `quality`, `runs`, `correlations`, `anomalies`, and `forecasts` arrays. See the JSON tags on `httpapi.Snapshot` and its record types for the field names. A trusted publisher supplies the full dataset provenance for every item, including every dataset touched by each ledger run. The server filters snapshots against the catalog on startup. The snapshot format carries identifiers, timestamps, status, and numeric evidence. The server opens no database or source connections.
+The snapshot is an object with optional `quality`, `runs`, `correlations`, `anomalies`, and `forecasts` arrays. See the JSON tags on `httpapi.Snapshot` and its record types for the field names. A trusted publisher supplies the full dataset provenance for every item, including every dataset touched by each ledger run. The server filters restored and newly published snapshots against the catalog. The snapshot format carries identifiers, timestamps, status, and numeric evidence.
 
 The pipeline response derives a fixed `error_summary` for failed and cancelled runs from their statuses.
 
@@ -49,7 +89,7 @@ The pipeline response derives a fixed `error_summary` for failed and cancelled r
 
 Align a bounded hourly or daily UTC window before computing analytics. Use means for gauges and durations, and sums for additive observations such as interval bytes or spend. Choose the aggregation appropriate to the normalized input cadence. Gaps are NaN internally and excluded from sample counts. Correlation ranks distinct dataset pairs by absolute Pearson coefficient using overlapping pairs. A positive lag means the right series follows the left. The rolling anomaly baseline uses preceding buckets only. Linear forecasts retain the original bucket time axis and derive prediction bands from fit residuals.
 
-The records include the columns used by migration 003. Callers can attach existing rollup IDs before computing results. For correlation, the latest usable pair of rollup IDs anchors the record. Lag, insufficient-data status, and anomaly context are available in the Go and snapshot records. The serving process performs no writes.
+The records include the columns used by migration 003. Callers can attach existing rollup IDs before computing results. For correlation, the latest usable pair of rollup IDs anchors the record. Lag, insufficient-data status, and anomaly context are available in the Go and snapshot records. The serving process uses read-only source transactions. Scheduled history and derived results are stored in memory and optionally in the configured snapshot file.
 
 ## Repository layout
 
@@ -68,4 +108,4 @@ The records include the columns used by migration 003. Callers can attach existi
 
 ## Database ownership
 
-The source side uses a dedicated read role limited to seven approved views. The DataOps metadata database has a separate owner and writer identity. Apply the numbered metadata migrations to use the PostgreSQL ledger. See the [database prerequisites](docs/ARCHITECTURE.md#postgresql-boundary).
+The source side uses a dedicated read role limited to seven approved views. The DataOps metadata database has a separate owner and writer identity. The standalone PostgreSQL ledger requires the numbered metadata migrations. The in-process schedule uses the snapshot for its run history. See the [database prerequisites](docs/ARCHITECTURE.md#postgresql-boundary).

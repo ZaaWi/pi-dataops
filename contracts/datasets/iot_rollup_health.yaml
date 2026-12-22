@@ -1,0 +1,17 @@
+id: iot_rollup_health
+owner: network-operations
+source_type: http
+classification: ops
+ops_mart_eligible: true
+freshness_sla_seconds: 300
+retention:
+  source_policy: upstream_managed
+  artifact_days: 30
+source: iot_rollup_health
+timestamp_column: observed_at
+schema_fields:
+  - {name: observed_at, type: timestamp, nullable: false}
+  - {name: dirty_series_count, type: integer, nullable: false}
+  - {name: oldest_dirty_lag_seconds, type: integer, nullable: false}
+upstream_lineage:
+  - {asset: "pi_mix.rollup_health.approved_aggregate_fields", classification: ops}

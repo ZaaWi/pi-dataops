@@ -102,7 +102,7 @@ func TestAnomaliesUsePriorWindowAndIgnoreGaps(t *testing.T) {
 		t.Run(string(method), func(t *testing.T) {
 			series := aligned(t, []float64{99, 10, 10, math.NaN(), 10, 90})
 			series[0].Buckets[5].RollupID = 8
-			result, err := DetectAnomalies(7, series[0], AnomalyConfig{Method: method, Window: 4, MinSamples: 3, Threshold: 3})
+			result, err := DetectAnomalies(7, series[0], AnomalyConfig{Method: method, Window: 4, MinSamples: 3, Threshold: 3, CriticalThreshold: 6})
 			if err != nil || len(result) != 1 {
 				t.Fatalf("unexpected anomalies: %+v, %v", result, err)
 			}

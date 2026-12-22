@@ -41,6 +41,7 @@ func list[T any](items []T, status string) func(page) any {
 
 type handler struct {
 	routes map[string]func(page) any
+	config func() ConfigView
 }
 
 func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -56,6 +57,8 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, struct {
 			Status string `json:"status"`
 		}{Status: "healthy"})
+	case "/api/v1/config":
+		writeJSON(w, h.config())
 	default:
 		route, ok := h.routes[r.URL.Path]
 		if !ok {

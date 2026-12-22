@@ -14,7 +14,7 @@ func TestShippedContracts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Datasets) != 7 || len(got.Quality) != 8 {
+	if len(got.Datasets) != 11 || len(got.Quality) != 12 {
 		t.Fatalf("got %d datasets and %d quality suites", len(got.Datasets), len(got.Quality))
 	}
 }

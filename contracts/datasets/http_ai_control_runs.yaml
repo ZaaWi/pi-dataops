@@ -1,0 +1,18 @@
+id: http_ai_control_runs
+owner: automation-operations
+source_type: http
+classification: ops
+ops_mart_eligible: true
+freshness_sla_seconds: 86400
+retention:
+  source_policy: upstream_managed
+  artifact_days: 30
+source: ai_control_run_summary
+timestamp_column: created_at
+schema_fields:
+  - {name: created_at, type: timestamp, nullable: false}
+  - {name: run_id, type: integer, nullable: false}
+  - {name: status, type: text, nullable: false}
+  - {name: duration_seconds, type: number, nullable: true}
+upstream_lineage:
+  - {asset: "ai_control.run_summary.approved_fields", classification: ops}

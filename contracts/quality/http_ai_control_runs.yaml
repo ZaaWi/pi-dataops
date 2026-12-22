@@ -1,0 +1,11 @@
+dataset_id: http_ai_control_runs
+projection: ai_control_run_summary
+status_rules:
+  pass: healthy
+  timing_breach: stale
+  data_breach: degraded
+  no_evidence: unavailable
+checks:
+  - {id: freshness, kind: freshness_lag, columns: [created_at]}
+  - {id: required, kind: non_null, columns: [created_at, run_id, status]}
+  - {id: uniqueness, kind: duplicate, columns: [run_id]}

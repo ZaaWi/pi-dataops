@@ -6,13 +6,11 @@ import (
 	"errors"
 	"io"
 	"math"
-	"net/http"
 	"regexp"
 	"slices"
 	"time"
 
 	"dataops/internal/analytics"
-	"dataops/internal/catalog"
 	"dataops/internal/pipelines"
 	"dataops/internal/quality"
 )
@@ -95,31 +93,6 @@ func DecodeSnapshot(reader io.Reader) (*Snapshot, error) {
 		return nil, errors.New("invalid or oversized analytics and ledger snapshot")
 	}
 	return snapshot, nil
-}
-
-// New validates the catalog and constructs an immutable serving view. A nil
-// snapshot serves the catalog and unavailable quality without external I/O.
-func New(contracts *catalog.Catalog, snapshot *Snapshot) (http.Handler, error) {
-	if contracts == nil {
-		return nil, errors.New("serving requires a catalog")
-	}
-	if err := contracts.Validate(); err != nil {
-		return nil, err
-	}
-	datasets, allowed := projectCatalog(contracts)
-	status := "available"
-	if snapshot == nil {
-		status, snapshot = "unavailable", &Snapshot{}
-	}
-	admitted := admitSnapshot(snapshot, allowed)
-	return withPortal(handler{routes: map[string]func(page) any{
-		"/api/v1/catalog":                list(datasets, "available"),
-		"/api/v1/quality":                list(latestQuality(contracts, allowed, snapshot.Quality), status),
-		"/api/v1/pipelines/runs":         list(projectRuns(admitted.Runs), status),
-		"/api/v1/analytics/correlations": list(admitted.Correlations, status),
-		"/api/v1/analytics/anomalies":    list(admitted.Anomalies, status),
-		"/api/v1/analytics/forecasts":    list(admitted.Forecasts, status),
-	}})
 }
 
 func admitSnapshot(snapshot *Snapshot, allowed map[string]bool) Snapshot {
