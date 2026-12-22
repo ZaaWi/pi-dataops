@@ -17,12 +17,12 @@ docker buildx build --builder dataops-local --platform linux/amd64,linux/arm64 \
 
 For the image check, use a Buildx builder named `dataops-local` with OCI export and support for running both target architectures. A `docker-container` builder can export OCI. The Alpine runtime stage runs `apk` on each target platform.
 
-The application Kustomization renders the Deployment, ClusterIP Service, Traefik Ingress, and two NetworkPolicies in `dataops`. The platform namespace and the example Secret are separate from this render.
+The application Kustomization renders the Deployment, ClusterIP Service, HTTP and HTTPS Ingresses, and two NetworkPolicies in `dataops`. The platform namespace and the example Secret are separate from this render.
 
 ## Operator rollout checklist
 
 1. Publish the reviewed image for `linux/amd64` and `linux/arm64` to the approved registry. Set the image in [deployment.yaml](../k8s/deployment.yaml) to the published image index digest. The checked-in `ghcr.io/zaawi/pi-dataops:pass5` is a placeholder for this step.
-2. In `pi-cluster`, copy [namespace.yaml](../k8s/namespace.yaml) to `namespaces/dataops.yaml` and add `- dataops.yaml` to `namespaces/kustomization.yaml`. Sync `namespace-baselines` first. The namespace enforces Restricted Pod Security and carries `homelab/database-access: "true"`, which matches the existing `postgres-access` policy. If the platform uses explicit database authorization instead, substitute a `dataops` namespace and DataOps pod selector in that policy on TCP 5432 and omit the access label. [Kubernetes Pod Security Admission](https://kubernetes.io/docs/concepts/security/pod-security-admission/)
+2. In `pi-cluster`, copy [namespace.yaml](../k8s/namespace.yaml) to `namespaces/dataops.yaml` and add `- dataops.yaml` to `namespaces/kustomization.yaml`. Sync `namespace-baselines` first. The namespace enforces Restricted Pod Security and carries `zaawi.github.io/db-access: "true"`, which matches the existing `postgres-access` policy on TCP 5432. [Kubernetes Pod Security Admission](https://kubernetes.io/docs/concepts/security/pod-security-admission/)
 3. Coordinate the password change with any existing consumers of `dataops_ops_ro`. On the shared PostgreSQL instance, open an interactive administrative `psql` session using the existing secure admin connection. For an existing password-authenticated role, enter the new password twice at the prompt.
 
    ```text
@@ -76,7 +76,7 @@ The application Kustomization renders the Deployment, ClusterIP Service, Traefik
    ```
 
    The element name gives the Application the `dataops` destination namespace. The shared template selects project `apps`, revision `main`, and path `k8s`. Keep `automated.enabled: false`, `prune: false`, and `selfHeal: false`. Preview the generated Application, then manually sync without pruning.
-7. Confirm that the single Pod is Ready on `vaio-server`, that `http://dataops.pi/healthz` and `http://dataops.pi/readyz` return HTTP 200, and that `http://dataops.pi/#/catalog` loads through Traefik's `web` entrypoint. The existing LAN DNS wildcard for `.pi` routes the hostname to the ingress address. This HTTP route is intended for the operator LAN.
+7. Provision `dataops/dataops-tls` with a certificate for `dataops.pi` signed by a CA trusted by operator clients before syncing the HTTPS Ingress. Confirm that the single Pod is Ready on `vaio-server`, that `/healthz`, `/readyz`, and `/api/v1/catalog` return HTTP 200, and that `https://dataops.pi/#/catalog` renders through Traefik's `websecure` entrypoint. The LAN DNS wildcard for `.pi` routes the hostname to the ingress address.
 
 ## Connector policy
 
