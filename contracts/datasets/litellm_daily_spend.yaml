@@ -19,7 +19,7 @@ upstream_lineage:
   - {asset: "litellm.LiteLLM_DailyTagSpend.approved_daily_columns", classification: ops}
   - {asset: "litellm.LiteLLM_DailyTeamSpend.approved_daily_columns", classification: ops}
   - {asset: "litellm.LiteLLM_DailyUserSpend.approved_daily_columns", classification: ops}
-  - {asset: "litellm.LiteLLM_DailyGatewaySpend.approved_daily_columns", classification: ops}
+  - {asset: "litellm.LiteLLM_DailyGatewayRequests.approved_daily_columns", classification: ops}
 excluded_upstream:
   - {asset: "litellm.LiteLLM_VerificationToken", classification: private}
   - {asset: "litellm.LiteLLM_CredentialsTable", classification: private}
