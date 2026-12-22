@@ -25,7 +25,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: dataops
-          image: ghcr.io/zaawi/pi-dataops@sha256:a828f236506520eeba51f066196a95b85d7ee0531b0215f9143a155e42dc4bce
+          image: ghcr.io/zaawi/pi-dataops@sha256:3ba0efb2dd6a002f8bbdb4020dce9a3678ec2bf87351bc5c99257483c600e5be
           args: ["serve", "-listen", ":8081", "-internal-listen", ":8080"]
           envFrom:
             - secretRef:
