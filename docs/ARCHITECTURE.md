@@ -5,12 +5,12 @@
 | Plane | Responsibility |
 | --- | --- |
 | Catalog and Lineage | Versioned YAML defines each dataset's owner, serving projection, class, artifact retention, and source lineage. Use `dataset:<id>` for internal edges and a stable external asset ID for source edges. Each projected source has a quality suite. The validator rejects cycles, dangling internal edges, conflicting classifications, and lineage that crosses into a less restrictive tier. |
-| Quality Engine | A scheduled runner will evaluate assertions against bounded source windows. It will persist status, sample count, and numeric evidence when available, linked to the check and execution ledger. |
-| Pipelines and Execution Ledger | A pipeline run records its UTC window, contract revision, attempt, status, and timestamps. A partial unique index limits each revision and window to one running attempt. A runner should commit results and successful completion together and serve artifacts from successful attempts. Expired artifacts are removed by a separate retention job in foreign-key order. |
+| Quality Engine | Evaluates each projection's YAML assertions against bounded source windows. Results carry status, sample count, and numeric evidence when available. |
+| Pipelines and Execution Ledger | Scheduled and on-demand batches share a concurrency limit. A pipeline run records its UTC window, contract revision, attempt, status, start, finish, duration, rows processed, and a bounded error summary. The runner permits one in-flight batch per pipeline. The ledger's partial unique index permits one running attempt per revision and window across processes. |
 | Cross-Domain Analytics and Intelligence | Join approved series on explicit UTC windows. Persist compact features, correlations, anomaly scores, and forecast bounds with run lineage. Preserve gaps throughout evaluation. Observed associations remain separate from causal claims. |
 | Governed Serving API and MCP | Serve contract-approved projections and derived artifacts through fixed read operations with bounded time ranges, caller authorization, and quality status. Use separate principals and allowlists for each audience. PostgreSQL and Prometheus stay behind the serving process. |
 
-The current executable implements catalog validation. The SQL creates projections, metadata, and artifact storage. The remaining planes describe the runtime interfaces to be implemented. Sources own ingestion and retention. PostgreSQL projections are ordinary views. DataOps stores descriptors and bounded derived artifacts without landing source rows, prompts, raw telemetry, or source responses.
+The executable validates contracts offline. Runtime code can pass bounded PostgreSQL reads or a configured Prometheus availability projection to the quality runner, and run tasks on demand or on a schedule through the pipeline runner. Sources own ingestion and retention. DataOps stores descriptors and bounded derived artifacts without landing source rows, prompts, raw telemetry, or source responses.
 
 ## Privacy tiers
 
@@ -52,4 +52,4 @@ The role starts as `NOLOGIN` with cleared password state. For password authentic
 
 PostgreSQL combines direct and `PUBLIC` privileges. The bootstrap checks for effective schema creation, relation, column, sequence, and non-system routine privileges in each source database. It allows effective execution of `home_keep`’s `public.assign_member_apps()` and `ai_control`’s `public.ai_check_local()` to preserve existing application grants. If the check fails, review existing ACLs with the source owner. Provisioning leaves other applications' `PUBLIC` ACLs alone. Keep future grants and view definitions under change review. Database connection and authentication policy must restrict the workload identity to the five source databases.
 
-Apply the three numbered metadata migrations in order with a separate identity in a DataOps-owned database. The source reader has no DataOps write path. Review artifact classification and retention before connecting a writer or exposing derived results to any audience.
+Apply the numbered metadata migrations in order with a separate identity in a DataOps-owned database. The source reader has no DataOps write path. Review artifact classification and retention before connecting a writer or exposing derived results to any audience.
