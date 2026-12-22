@@ -1,0 +1,10 @@
+dataset_id: home_keep_cassetto_sync
+projection: home_keep.v_ops_cassetto_sync_runs
+status_rules:
+  pass: healthy
+  timing_breach: stale
+  data_breach: degraded
+  no_evidence: unavailable
+checks:
+  - {id: freshness, kind: freshness_lag, columns: [started_at]}
+  - {id: required, kind: non_null, columns: [started_at, status]}

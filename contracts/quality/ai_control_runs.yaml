@@ -1,0 +1,15 @@
+dataset_id: ai_control_runs
+projection: ai_control.v_ops_task_runs
+status_rules:
+  pass: healthy
+  timing_breach: stale
+  data_breach: degraded
+  no_evidence: unavailable
+checks:
+  - {id: freshness, kind: freshness_lag, columns: [created_at]}
+  - {id: required, kind: non_null, columns: [run_id, created_at, status]}
+  - {id: uniqueness, kind: duplicate, columns: [run_id]}
+  - id: event_order
+    kind: timestamp_monotonicity
+    columns: [created_at]
+    order_by: [run_id]

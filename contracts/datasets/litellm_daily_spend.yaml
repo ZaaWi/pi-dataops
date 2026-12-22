@@ -1,0 +1,26 @@
+id: litellm_daily_spend
+owner: gateway-operations
+source_type: postgres_view
+classification: ops
+ops_mart_eligible: true
+freshness_sla_seconds: 172800
+retention:
+  source_policy: upstream_managed
+  artifact_days: 90
+source: litellm.v_ops_daily_spend
+timestamp_column: spend_day_at
+schema_fields:
+  - {name: spend_day_at, type: timestamp, nullable: false}
+  - {name: spend_family, type: text, nullable: false}
+  - {name: spend, type: number, nullable: true}
+  - {name: request_count, type: integer, nullable: true}
+  - {name: last_updated_at, type: timestamp, nullable: true}
+upstream_lineage:
+  - {asset: "litellm.LiteLLM_DailyTagSpend.approved_daily_columns", classification: ops}
+  - {asset: "litellm.LiteLLM_DailyTeamSpend.approved_daily_columns", classification: ops}
+  - {asset: "litellm.LiteLLM_DailyUserSpend.approved_daily_columns", classification: ops}
+  - {asset: "litellm.LiteLLM_DailyGatewaySpend.approved_daily_columns", classification: ops}
+excluded_upstream:
+  - {asset: "litellm.LiteLLM_VerificationToken", classification: private}
+  - {asset: "litellm.LiteLLM_CredentialsTable", classification: private}
+  - {asset: "litellm.LiteLLM_MCPUserCredentials", classification: private}

@@ -1,0 +1,20 @@
+id: appdb_backups
+owner: backup-operations
+source_type: postgres_view
+classification: ops
+ops_mart_eligible: true
+freshness_sla_seconds: 129600
+retention:
+  source_policy: upstream_managed
+  artifact_days: 90
+source: appdb.v_ops_backup_runs
+timestamp_column: started_at
+schema_fields:
+  - {name: started_at, type: timestamp, nullable: false}
+  - {name: status, type: text, nullable: false}
+  - {name: duration_seconds, type: number, nullable: true}
+  - {name: raw_bytes, type: integer, nullable: true}
+  - {name: added_bytes, type: integer, nullable: true}
+  - {name: verified, type: boolean, nullable: true}
+upstream_lineage:
+  - {asset: "appdb.backup_runs.approved_run_summary_columns", classification: ops}

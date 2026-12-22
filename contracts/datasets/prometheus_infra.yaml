@@ -1,0 +1,16 @@
+id: prometheus_infra
+owner: platform-operations
+source_type: prometheus
+classification: ops
+ops_mart_eligible: true
+freshness_sla_seconds: 300
+retention:
+  source_policy: upstream_managed
+  artifact_days: 30
+source: infra_scrape_availability
+timestamp_column: observed_at
+schema_fields:
+  - {name: observed_at, type: timestamp, nullable: false}
+  - {name: scrape_success_ratio, type: number, nullable: false}
+upstream_lineage:
+  - {asset: "prometheus.infra_scrape_availability", classification: ops}

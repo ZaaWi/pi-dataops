@@ -1,0 +1,16 @@
+dataset_id: pi_mix_wan_radio
+projection: pi_mix.v_ops_cudy_wan_hourly
+status_rules:
+  pass: healthy
+  timing_breach: stale
+  data_breach: degraded
+  no_evidence: unavailable
+checks:
+  - {id: freshness, kind: freshness_lag, columns: [bucket_at]}
+  - {id: required, kind: non_null, columns: [bucket_at]}
+  - {id: uniqueness, kind: duplicate, columns: [bucket_at]}
+  - id: closed_bucket_lag
+    kind: rollup_lag_ceiling
+    columns: [bucket_at]
+    bucket_width_seconds: 3600
+    max_lag_seconds: 1800

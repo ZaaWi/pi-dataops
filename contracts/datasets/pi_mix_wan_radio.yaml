@@ -1,0 +1,35 @@
+id: pi_mix_wan_radio
+owner: network-operations
+source_type: postgres_view
+classification: ops
+ops_mart_eligible: true
+freshness_sla_seconds: 7200
+retention:
+  source_policy: upstream_managed
+  artifact_days: 90
+source: pi_mix.v_ops_cudy_wan_hourly
+timestamp_column: bucket_at
+schema_fields:
+  - {name: bucket_at, type: timestamp_utc, nullable: false}
+  - {name: rx_bytes, type: integer, nullable: false}
+  - {name: tx_bytes, type: integer, nullable: false}
+  - {name: total_bytes, type: integer, nullable: false}
+  - {name: sample_count, type: integer, nullable: false}
+  - {name: reset_count, type: integer, nullable: false}
+  - {name: firmware_total_delta_bytes, type: integer, nullable: true}
+additional_projections:
+  - source: pi_mix.v_ops_cudy_radio_metrics
+    timestamp_column: bucket_at
+    schema_fields:
+      - {name: bucket_at, type: timestamp, nullable: false}
+      - {name: metric, type: text, nullable: false}
+      - {name: value, type: number, nullable: false}
+upstream_lineage:
+  - {asset: "pi_mix.cudy_wan_usage_hourly.approved_aggregate_columns", classification: ops}
+  - {asset: "pi_mix.pi_sensor_data.cudy_radio_and_interface_series", classification: ops}
+excluded_upstream:
+  - {asset: "pi_mix.pi_sensor_data.weight_kg", classification: private}
+  - {asset: "pi_mix.pi_sensor_data.dht11", classification: private}
+  - {asset: "pi_mix.pi_sensor_data.ldr", classification: private}
+  - {asset: "pi_mix.pi_sensor_data.ir", classification: private}
+  - {asset: "pi_mix.cudy_wan_usage_hourly.details", classification: private}

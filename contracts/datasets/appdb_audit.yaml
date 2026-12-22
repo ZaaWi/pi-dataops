@@ -1,0 +1,16 @@
+id: appdb_audit
+owner: platform-operations
+source_type: postgres_view
+classification: ops
+ops_mart_eligible: true
+freshness_sla_seconds: 86400
+retention:
+  source_policy: upstream_managed
+  artifact_days: 90
+source: appdb.v_ops_audit_activity
+timestamp_column: bucket_at
+schema_fields:
+  - {name: bucket_at, type: timestamp, nullable: false}
+  - {name: change_count, type: integer, nullable: false}
+upstream_lineage:
+  - {asset: "appdb.audit_log.ts", classification: ops}
