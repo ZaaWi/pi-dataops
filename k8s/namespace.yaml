@@ -1,0 +1,13 @@
+# Copy into pi-cluster/namespaces/ for the namespace-baselines application.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dataops
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+  labels:
+    zaawi.github.io/tier: apps
+    homelab/database-access: "true"
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
