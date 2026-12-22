@@ -30,6 +30,50 @@ spec:
           envFrom:
             - secretRef:
                 name: dataops-secrets
+          env:
+            - name: DATAOPS_QUERY_TIMEOUT
+              value: "5s"
+            - name: DATAOPS_MAX_HISTORY_RUNS
+              value: "100"
+            - name: DATAOPS_LOOKBACK
+              value: "72h"
+            - name: DATAOPS_BUCKET_WIDTH
+              value: "1h"
+            - name: DATAOPS_CORRELATION_LAGS
+              value: "0"
+            - name: DATAOPS_CORRELATION_MIN_SAMPLES
+              value: "6"
+            - name: DATAOPS_ANOMALY_METHOD
+              value: mad
+            - name: DATAOPS_ANOMALY_WINDOW
+              value: "24"
+            - name: DATAOPS_ANOMALY_MIN_SAMPLES
+              value: "6"
+            - name: DATAOPS_ANOMALY_THRESHOLD
+              value: "3"
+            - name: DATAOPS_ANOMALY_CRITICAL_THRESHOLD
+              value: "6"
+            - name: DATAOPS_FORECAST_HORIZON
+              value: "6"
+            - name: DATAOPS_FORECAST_MIN_SAMPLES
+              value: "6"
+            - name: DATAOPS_FORECAST_BAND_MULTIPLIER
+              value: "1.96"
+            - name: DATAOPS_PG_DSN_AI_CONTROL
+              valueFrom:
+                secretKeyRef: {name: dataops-secrets, key: DATAOPS_DSN_AI_CONTROL, optional: true}
+            - name: DATAOPS_PG_DSN_APPDB
+              valueFrom:
+                secretKeyRef: {name: dataops-secrets, key: DATAOPS_DSN_APPDB, optional: true}
+            - name: DATAOPS_PG_DSN_HOME_KEEP
+              valueFrom:
+                secretKeyRef: {name: dataops-secrets, key: DATAOPS_DSN_HOME_KEEP, optional: true}
+            - name: DATAOPS_PG_DSN_LITELLM
+              valueFrom:
+                secretKeyRef: {name: dataops-secrets, key: DATAOPS_DSN_LITELLM, optional: true}
+            - name: DATAOPS_PG_DSN_PI_MIX
+              valueFrom:
+                secretKeyRef: {name: dataops-secrets, key: DATAOPS_DSN_PI_MIX, optional: true}
           ports:
             - name: http
               containerPort: 8081
